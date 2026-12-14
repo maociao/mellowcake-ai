@@ -15,6 +15,8 @@ export const CONFIG = {
     OLLAMA_NUM_CTX: int(process.env.OLLAMA_NUM_CTX, 12288),
     OLLAMA_KEEP_ALIVE: process.env.OLLAMA_KEEP_ALIVE || '30m',
     COMFY_URL: process.env.COMFY_URL || 'http://127.0.0.1:8188',
+    // Unload ComfyUI's models from VRAM after each generation so the chat model keeps the GPU.
+    COMFY_FREE_AFTER_GENERATION: process.env.COMFY_FREE_AFTER_GENERATION !== 'false',
     COMFYUI_ROOT: process.env.COMFYUI_ROOT || '../ComfyUI',
     COMFY_IMAGE_MODEL: process.env.COMFY_IMAGE_MODEL || 'realcartoonRealistic_v17.safetensors',
     COMFY_VIDEO_UNET_HIGH: process.env.COMFY_VIDEO_UNET_HIGH || 'Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf',

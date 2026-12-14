@@ -1,0 +1,23 @@
+import { CONFIG } from '@/config';
+import { Logger } from '@/lib/logger';
+
+/**
+ * ComfyUI keeps the last checkpoint in VRAM indefinitely (about 2-3 GB for an SD model, far more
+ * for video models). On a single GPU that pushes the chat model partly onto the CPU, so once a
+ * generation has finished and nothing else is queued, ask ComfyUI to unload. The next generation
+ * reloads the model, which costs a few seconds.
+ */
+export async function releaseComfyMemory(): Promise<void> {
+    if (!CONFIG.COMFY_FREE_AFTER_GENERATION) return;
+    try {
+        const queue = await (await fetch(`${CONFIG.COMFY_URL}/queue`)).json();
+        if (queue.queue_running?.length || queue.queue_pending?.length) return;
+        await fetch(`${CONFIG.COMFY_URL}/free`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ unload_models: true, free_memory: true }),
+        });
+    } catch (error) {
+        Logger.warn('[ComfyUI] Could not release VRAM after generation', error);
+    }
+}

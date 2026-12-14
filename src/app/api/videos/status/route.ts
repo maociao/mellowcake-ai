@@ -8,6 +8,7 @@ import path from 'path';
 import { pipeline } from 'stream';
 import { promisify } from 'util';
 import { eq } from 'drizzle-orm';
+import { releaseComfyMemory } from '@/lib/comfy-memory';
 import { Logger } from '@/lib/logger';
 
 const streamPipeline = promisify(pipeline);
@@ -89,6 +90,7 @@ export async function GET(req: NextRequest) {
                 isDefault: false
             }).returning();
 
+            void releaseComfyMemory();
             return NextResponse.json({ status: 'completed', video: dbEntry[0] });
         }
 

@@ -8,6 +8,7 @@ import { promisify } from 'util';
 
 const streamPipeline = promisify(pipeline);
 import { Logger } from '@/lib/logger';
+import { releaseComfyMemory } from '@/lib/comfy-memory';
 
 export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
@@ -75,6 +76,7 @@ export async function GET(req: NextRequest) {
 
             // Return the public path (pointing to our dynamic route which we will update)
             const publicPath = `/api/avatars/${savedFilename}`;
+            void releaseComfyMemory();
             return NextResponse.json({ status: 'completed', imagePath: publicPath });
         }
 
