@@ -62,8 +62,9 @@ export const memoryService = {
 
             const mappedMemories = items.map((m: any) => {
                 // Extract document ID from chunk_id if possible (format: bankId_docId_chunkIndex)
-                let documentId = undefined;
-                if (m.chunk_id) {
+                // Newer Hindsight versions return the document id directly; older ones only via chunk_id.
+                let documentId = m.document_id || undefined;
+                if (!documentId && m.chunk_id) {
                     const parts = m.chunk_id.split('_');
                     if (parts.length >= 3) {
                         // The docId is the second to last part usually, but bankId helps split.
@@ -72,7 +73,9 @@ export const memoryService = {
                         // Actually "character_4" is bankId.
                         // Let's rely on finding the UUID in the middle.
                         // Or simply use regex to capture the UUID before the final underscore.
-                        const match = m.chunk_id.match(/_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_\d+$/);
+                        const match = m.chunk_id.match(/_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_\d+$/)
+                            // Transcript documents use readable ids: session-<id>-msgs-<from>-<to>
+                            || m.chunk_id.match(/_(session-\d+-msgs-\d+-\d+)_\d+$/);
                         if (match) {
                             documentId = match[1];
                         }

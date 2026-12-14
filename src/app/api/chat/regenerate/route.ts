@@ -70,6 +70,7 @@ export async function POST(request: NextRequest) {
                 history,
                 lorebookNames: resolveLorebookNames(lorebooksOverride, session, character),
                 numPredict: llmOptions.num_predict || 200,
+                model: selectedModel,
                 logger,
             });
 
@@ -77,7 +78,7 @@ export async function POST(request: NextRequest) {
             logger.startTimer('llm_generation');
             const stats: GenerationStats = {};
             let raw = '';
-            const params = { ...llmOptions, stop: [`\n${userName}:`] };
+            const params = { ...llmOptions, num_ctx: built.numCtx, stop: [`\n${userName}:`] };
             for await (const delta of llmService.chatStream(selectedModel, built.messages, params, stats)) {
                 raw += delta;
                 emit({ type: 'token', text: delta });
@@ -91,7 +92,7 @@ export async function POST(request: NextRequest) {
                 messages: built.messages,
                 breakdown: built.breakdown,
                 model: selectedModel,
-                contextLimit: CONFIG.OLLAMA_NUM_CTX,
+                contextLimit: built.numCtx,
                 promptTokens: stats.promptTokens,
             });
             const updatedMessages = await chatService.addSwipe(messageId, responseContent, promptUsed);

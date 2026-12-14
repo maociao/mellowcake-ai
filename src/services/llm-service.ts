@@ -23,6 +23,36 @@ export interface GenerationStats {
     completionTokens?: number;
 }
 
+const contextLimitCache = new Map<string, number>();
+
+/**
+ * The context window to plan for: OLLAMA_NUM_CTX, capped at what the model was trained with.
+ * Ollama clamps num_ctx to the model's own limit (8192 for Llama 3 finetunes), so budgeting
+ * for more than that would get the prompt truncated again.
+ */
+export async function getContextLimit(model: string): Promise<number> {
+    const cached = contextLimitCache.get(model);
+    if (cached) return cached;
+    let limit = CONFIG.OLLAMA_NUM_CTX;
+    try {
+        const response = await fetch(`${CONFIG.OLLAMA_URL}/api/show`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model, name: model }),
+        });
+        if (response.ok) {
+            const info = (await response.json())?.model_info || {};
+            const key = Object.keys(info).find(k => k.endsWith('.context_length'));
+            const modelMax = key ? Number(info[key]) : NaN;
+            if (Number.isFinite(modelMax) && modelMax > 0) limit = Math.min(limit, modelMax);
+            contextLimitCache.set(model, limit); // only cache a real answer
+        }
+    } catch (error) {
+        Logger.warn('[LLM] Could not read model context length; using OLLAMA_NUM_CTX', error);
+    }
+    return limit;
+}
+
 // Ollama applies its own (small) default context unless num_ctx is sent on every request.
 function buildOptions(params: LLMParams) {
     const options: Record<string, unknown> = {

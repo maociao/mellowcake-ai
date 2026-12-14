@@ -1,4 +1,5 @@
 import { chatService } from './chat-service';
+import { getContextLimit } from './llm-service';
 import { characterService } from './character-service';
 import { memoryService } from './memory-service';
 import { lorebookService } from './lorebook-service';
@@ -30,10 +31,14 @@ export interface PrepareInput {
     history: Message[];
     lorebookNames: string[];
     numPredict: number;
+    /** Model that will generate the reply; its context limit caps the prompt budget. */
+    model: string;
     logger?: PerformanceLogger;
 }
 
 export interface PreparedContext extends BuildContextResult {
+    /** Context window the prompt was built for; send this as num_ctx. */
+    numCtx: number;
     linkedCharacter: Character | null;
     memoryCount: number;
 }
@@ -128,6 +133,8 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         ? excerptService.search(character.id, focus.content, session.id, session.contextStartMessageId ?? history[0]?.id ?? null)
         : [];
 
+    const numCtx = await getContextLimit(input.model);
+
     logger?.startTimer('context_construction');
     const built = contextManager.buildChatMessages({
         mode,
@@ -145,7 +152,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         excerpts,
         lastSeenGap,
         responseStyle: (session.responseStyle as 'short' | 'long') || 'long',
-        numCtx: CONFIG.OLLAMA_NUM_CTX,
+        numCtx,
         numPredict: input.numPredict,
     });
     logger?.endTimer('context_construction');
@@ -157,11 +164,11 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         logger.logMetric('context_usage_history_chars', built.breakdown.history);
         logger.logMetric('context_usage_summary_chars', built.breakdown.summary);
         logger.logMetric('context_usage_total_chars', built.breakdown.total);
-        logger.logMetric('context_limit_chars', CONFIG.OLLAMA_NUM_CTX * 4);
-        logger.logMetric('context_usage_pct', (built.estimatedTokens / CONFIG.OLLAMA_NUM_CTX) * 100);
+        logger.logMetric('context_limit_chars', numCtx * 4);
+        logger.logMetric('context_usage_pct', (built.estimatedTokens / numCtx) * 100);
     }
 
-    return { ...built, linkedCharacter, memoryCount: memories.length };
+    return { ...built, numCtx, linkedCharacter, memoryCount: memories.length };
 }
 
 async function computeLastSeenGap(session: Session, character: Character, persona: Persona | null, history: Message[]): Promise<string | null> {

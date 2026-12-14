@@ -43,22 +43,26 @@ else
     log "ERROR: Database file not found!"
 fi
 
-# Backup Hindsight memory database (embedded Postgres managed by pg0).
+# Backup Hindsight memory databases (embedded Postgres instances managed by pg0).
 # Without this the character memory banks are not part of the backup at all.
-PG0_INSTANCE="$HOME/.pg0/instances/hindsight/instance.json"
-if [ -f "$PG0_INSTANCE" ]; then
-    PG_FIELD() { python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ''))" "$PG0_INSTANCE" "$1"; }
-    PG_BIN="$(PG_FIELD installation_dir)/$(PG_FIELD version)/bin"
-    if PGPASSWORD="$(PG_FIELD password)" "$PG_BIN/pg_dump" -h 127.0.0.1 -p "$(PG_FIELD port)" -U "$(PG_FIELD username)" \
-        -Fc -f "$TEMP_DIR/hindsight.pgdump" "$(PG_FIELD database)" 2>> "$LOG_FILE"; then
-        log "Hindsight memory database backed up."
+PG_FIELD() { python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ''))" "$1" "$2"; }
+PG_DUMPED=0
+for PG0_INSTANCE in "$HOME"/.pg0/instances/*/instance.json; do
+    [ -f "$PG0_INSTANCE" ] || continue
+    PG_NAME="$(basename "$(dirname "$PG0_INSTANCE")")"
+    PG_BIN="$(PG_FIELD "$PG0_INSTANCE" installation_dir)/$(PG_FIELD "$PG0_INSTANCE" version)/bin"
+    if PGPASSWORD="$(PG_FIELD "$PG0_INSTANCE" password)" "$PG_BIN/pg_dump" -h 127.0.0.1 \
+        -p "$(PG_FIELD "$PG0_INSTANCE" port)" -U "$(PG_FIELD "$PG0_INSTANCE" username)" \
+        -Fc -f "$TEMP_DIR/$PG_NAME.pgdump" "$(PG_FIELD "$PG0_INSTANCE" database)" 2>> "$LOG_FILE"; then
+        log "Hindsight database '$PG_NAME' backed up."
+        PG_DUMPED=$((PG_DUMPED + 1))
     else
-        log "ERROR: Hindsight memory database dump failed (is the hindsight service running?)."
-        rm -f "$TEMP_DIR/hindsight.pgdump"
+        # An instance that is not running (e.g. the previous version after a switch) cannot be dumped.
+        log "WARNING: Hindsight database '$PG_NAME' not dumped (instance not running?)."
+        rm -f "$TEMP_DIR/$PG_NAME.pgdump"
     fi
-else
-    log "WARNING: Hindsight pg0 instance not found; memory banks not backed up."
-fi
+done
+[ "$PG_DUMPED" -gt 0 ] || log "ERROR: No Hindsight memory database was backed up."
 
 # Backup Public Assets
 ASSETS=("uploads" "characters" "personas" "videos" "audio-cache" "imagen-cache")

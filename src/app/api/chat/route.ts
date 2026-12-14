@@ -51,6 +51,7 @@ export async function POST(request: NextRequest) {
                 history,
                 lorebookNames: resolveLorebookNames(lorebooks, session, character),
                 numPredict: llmOptions.num_predict || 200,
+                model: selectedModel,
                 logger,
             });
 
@@ -58,7 +59,7 @@ export async function POST(request: NextRequest) {
             logger.startTimer('llm_generation');
             const stats: GenerationStats = {};
             let raw = '';
-            const params = { ...llmOptions, stop: [`\n${userName}:`] };
+            const params = { ...llmOptions, num_ctx: built.numCtx, stop: [`\n${userName}:`] };
             for await (const delta of llmService.chatStream(selectedModel, built.messages, params, stats)) {
                 raw += delta;
                 emit({ type: 'token', text: delta });
@@ -66,7 +67,7 @@ export async function POST(request: NextRequest) {
             logger.endTimer('llm_generation');
             Logger.llm('chat', { messages: built.messages, response: raw, model: selectedModel, stats });
 
-            if (stats.promptTokens && stats.promptTokens >= CONFIG.OLLAMA_NUM_CTX - 8) {
+            if (stats.promptTokens && stats.promptTokens >= built.numCtx - 8) {
                 Logger.warn(`[Chat API] Prompt filled the whole context window (${stats.promptTokens} tokens) - it was probably truncated. Raise OLLAMA_NUM_CTX.`);
             }
 
@@ -76,7 +77,7 @@ export async function POST(request: NextRequest) {
                 messages: built.messages,
                 breakdown: built.breakdown,
                 model: selectedModel,
-                contextLimit: CONFIG.OLLAMA_NUM_CTX,
+                contextLimit: built.numCtx,
                 promptTokens: stats.promptTokens,
             });
             const [assistantMsg] = await chatService.addMessage(sessionId, 'assistant', responseContent, promptUsed, character.name);

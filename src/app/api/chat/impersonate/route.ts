@@ -50,6 +50,7 @@ export async function POST(request: NextRequest) {
                 history,
                 lorebookNames: resolveLorebookNames(undefined, session, character),
                 numPredict: llmOptions.num_predict || 200,
+                model,
                 logger,
             });
 
@@ -58,7 +59,7 @@ export async function POST(request: NextRequest) {
             const stats: GenerationStats = {};
             let raw = '';
             // Stop if it starts writing the character's reply
-            const params = { ...llmOptions, stop: [`\n${character.name}:`] };
+            const params = { ...llmOptions, num_ctx: built.numCtx, stop: [`\n${character.name}:`] };
             for await (const delta of llmService.chatStream(model, built.messages, params, stats)) {
                 raw += delta;
                 emit({ type: 'token', text: delta });
