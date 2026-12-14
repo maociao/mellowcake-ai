@@ -4,6 +4,7 @@ import { eq, desc } from 'drizzle-orm';
 import { Logger } from '@/lib/logger';
 import { stripImageCommands } from '@/lib/text-utils';
 import { HindsightClient } from '@vectorize-io/hindsight-client';
+import { CONFIG } from '@/config';
 
 const hindsightUrl = process.env.HINDSIGHT_API_URL || 'http://localhost:8888';
 const client = new HindsightClient({ baseUrl: hindsightUrl });
@@ -143,6 +144,97 @@ export const memoryService = {
         } catch (error) {
             Logger.error(`[Memory Service] Hindsight recall failed, returning empty:`, error);
             return { memories: [], total: 0 };
+        }
+    },
+
+    /**
+     * Recall for prompt injection: a short query, a small recall budget, and only the
+     * handful of best-scoring facts. A few relevant memories beat dozens of marginal ones.
+     */
+    async recallForContext(characterId: number, query: string, maxResults: number = CONFIG.MEMORY_MAX_RESULTS) {
+        const bankId = `character_${characterId}`;
+        const trimmedQuery = (query || '').trim();
+        if (!trimmedQuery) return { memories: [], total: 0 };
+
+        try {
+            const results = await client.recall(bankId, trimmedQuery, {
+                budget: CONFIG.MEMORY_RECALL_BUDGET,
+                maxTokens: 2048,
+            }) as any;
+
+            const items: any[] = Array.isArray(results) ? results : (results?.results || results?.memories || []);
+            const scored = items
+                .map((r: any) => ({
+                    id: r.document_id || r.id || -1,
+                    documentId: r.document_id,
+                    characterId,
+                    content: (r.text || r.content || '') as string,
+                    importance: Math.round((r.score || 0) * 10),
+                    createdAt: (r.occurred_start || r.mentioned_at || r.date || r.created_at || null) as string | null,
+                    score: (r.score || 0) as number,
+                }))
+                .filter(m => m.content)
+                .sort((a, b) => b.score - a.score);
+
+            // Results arrive ranked. When scores are present, also cut the weak tail relative to the best hit.
+            const top = scored[0]?.score || 0;
+            const floor = top > 0 ? Math.max(0.25, top * 0.6) : 0;
+            const seen = new Set<string>();
+            const memories = scored.filter(m => {
+                if (m.score < floor) return false;
+                const key = m.content.toLowerCase().replace(/\s+/g, ' ').trim();
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            }).slice(0, maxResults);
+
+            return { memories, total: items.length };
+        } catch (error) {
+            // A character with no memories yet has no bank; that is not an error.
+            if (/not found/i.test(String((error as Error)?.message || error))) return { memories: [], total: 0 };
+            Logger.error(`[Memory Service] Hindsight recall failed, returning empty:`, error);
+            return { memories: [], total: 0 };
+        }
+    },
+
+    /**
+     * Retains one contiguous slice of a conversation as a single Hindsight document.
+     * The caller passes each message exactly once (no overlapping windows), and the
+     * stable documentId makes a retry replace the document instead of duplicating it.
+     */
+    async retainTranscript(
+        characterId: number,
+        sessionId: number,
+        messages: { id: number; role: string; content: string; name?: string | null; createdAt?: string | null }[],
+        personaName: string = 'User',
+        characterName: string = 'Assistant'
+    ) {
+        if (messages.length === 0) return false;
+        const bankId = `character_${characterId}`;
+        const text = messages.map(m => {
+            const speaker = m.name ? m.name : (m.role === 'user' ? personaName : characterName);
+            return `${speaker}: ${stripImageCommands(m.content)}`;
+        }).join('\n');
+        if (!text.trim()) return false;
+
+        const last = messages[messages.length - 1];
+        const stamp = last.createdAt ? new Date(/^\d{4}-\d{2}-\d{2} /.test(last.createdAt) ? last.createdAt.replace(' ', 'T') + 'Z' : last.createdAt) : new Date();
+
+        try {
+            const result = await client.retain(bankId, text, {
+                context: `Conversation between ${characterName} and ${personaName}`,
+                timestamp: isNaN(stamp.getTime()) ? new Date() : stamp,
+                documentId: `session-${sessionId}-msgs-${messages[0].id}-${last.id}`,
+            });
+            // The client resolves with undefined instead of throwing when the server rejects a request.
+            if (!result) {
+                Logger.error(`[Memory Service] Hindsight rejected retain for ${bankId} (no result returned)`);
+                return false;
+            }
+            return true;
+        } catch (error) {
+            Logger.error('[Memory Service] Error retaining transcript:', error);
+            return false;
         }
     },
 
@@ -380,7 +472,7 @@ export const memoryService = {
             // I will use dynamic import here to be safe and avoid multi-chunk complexity for now.
 
             const { llmService } = await import('./llm-service');
-            const response = await llmService.generate('llama3.1', prompt, { format: 'json', temperature: 0.1 });
+            const response = await llmService.generate(CONFIG.OLLAMA_UTILITY_MODEL, prompt, { format: 'json', temperature: 0.1 });
 
             let result = { skepticism: 3, literalism: 3, empathy: 3 }; // defaults
             try {

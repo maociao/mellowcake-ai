@@ -1,6 +1,19 @@
+const int = (value: string | undefined, fallback: number) => {
+    const n = parseInt(value || '', 10);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
+const CHAT_MODEL = process.env.OLLAMA_CHAT_MODEL || 'fluffy/l3-8b-stheno-v3.2';
+
 export const CONFIG = {
     OLLAMA_URL: process.env.OLLAMA_URL || 'http://127.0.0.1:11434',
-    OLLAMA_CHAT_MODEL: process.env.OLLAMA_CHAT_MODEL || 'fluffy/l3-8b-stheno-v3.2',
+    OLLAMA_CHAT_MODEL: CHAT_MODEL,
+    // Model for background jobs (summaries, relationship profile, diary, keywords).
+    // A plain instruct model follows these instructions better than a roleplay finetune.
+    OLLAMA_UTILITY_MODEL: process.env.OLLAMA_UTILITY_MODEL || CHAT_MODEL,
+    // Context window actually requested from Ollama. Without this Ollama silently truncates at its default.
+    OLLAMA_NUM_CTX: int(process.env.OLLAMA_NUM_CTX, 12288),
+    OLLAMA_KEEP_ALIVE: process.env.OLLAMA_KEEP_ALIVE || '30m',
     COMFY_URL: process.env.COMFY_URL || 'http://127.0.0.1:8188',
     COMFYUI_ROOT: process.env.COMFYUI_ROOT || '../ComfyUI',
     COMFY_IMAGE_MODEL: process.env.COMFY_IMAGE_MODEL || 'realcartoonRealistic_v17.safetensors',
@@ -11,6 +24,11 @@ export const CONFIG = {
     LOG_LEVEL: process.env.LOG_LEVEL || 'info',
     LOG_LLM_PROMPTS: process.env.LOG_LLM_PROMPTS === 'true',
     LOG_COMFY_WORKFLOWS: process.env.LOG_COMFY_WORKFLOWS === 'true',
-    RETAIN_CHAT_HISTORY: process.env.RETAIN_CHAT_HISTORY === 'true',
     SANITIZE_QUOTES: process.env.SANITIZE_QUOTES === 'true',
+    // Memory tuning
+    MEMORY_MAX_RESULTS: int(process.env.MEMORY_MAX_RESULTS, 10),
+    MEMORY_RECALL_BUDGET: (process.env.MEMORY_RECALL_BUDGET || 'low') as 'low' | 'mid' | 'high',
+    RELATIONSHIP_PROFILE: process.env.RELATIONSHIP_PROFILE !== 'false',
+    DIARY: process.env.DIARY !== 'false',
+    PAST_EXCERPTS: process.env.PAST_EXCERPTS !== 'false',
 };

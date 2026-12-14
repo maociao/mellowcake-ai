@@ -60,6 +60,11 @@ export const chatSessions = sqliteTable('chat_sessions', {
     longTemperature: real('long_temperature'),
     lorebooks: text('lorebooks'), // JSON string array of names (overrides character default)
     autoplay: integer('autoplay', { mode: 'boolean' }).default(false),
+    // Context window bookkeeping (messages are never deleted; these mark what is in/out of the prompt)
+    contextStartMessageId: integer('context_start_message_id'), // First message id still sent verbatim to the LLM
+    summarizedUpToMessageId: integer('summarized_up_to_message_id'), // `summary` covers messages up to this id
+    lastRetainedMessageId: integer('last_retained_message_id'), // Last message id sent to Hindsight
+    lastDiaryMessageId: integer('last_diary_message_id'), // Last message id covered by a diary entry
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
     updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
 });
@@ -130,5 +135,27 @@ export const characterVideos = sqliteTable('character_videos', {
     filePath: text('file_path').notNull(),
     promptId: text('prompt_id'),
     isDefault: integer('is_default', { mode: 'boolean' }).default(false),
+    createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+});
+
+// Always-in-context "core memory" about one user persona, maintained per character.
+export const relationshipProfiles = sqliteTable('relationship_profiles', {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    characterId: integer('character_id').references(() => characters.id, { onDelete: 'cascade' }).notNull(),
+    personaId: integer('persona_id').notNull().default(0), // 0 = no persona ("User")
+    content: text('content').notNull().default(''),
+    updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
+});
+
+// One entry per conversation sitting, written in the character's voice.
+export const diaryEntries = sqliteTable('diary_entries', {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    characterId: integer('character_id').references(() => characters.id, { onDelete: 'cascade' }).notNull(),
+    personaId: integer('persona_id').notNull().default(0),
+    sessionId: integer('session_id'),
+    content: text('content').notNull(),
+    fromMessageId: integer('from_message_id'),
+    toMessageId: integer('to_message_id'),
+    entryDate: text('entry_date').notNull(), // ISO timestamp of the last message covered
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 });

@@ -14,7 +14,14 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 ## Features
 
 - **Character Chat**: Interactive chat with AI characters using **Ollama** as the backend.
-- **Persistent Memory**: Characters remember past interactions using **Hindsight**, a powerful graph-based memory engine that mimics human recall.
+- **Persistent Memory**: A layered memory system so characters stay consistent over months:
+  - **Relationship profile** – always-in-context notes about you and the relationship, updated automatically and editable in the character's Memories tab.
+  - **Diary** – the character writes a short entry after each conversation; recent entries are part of every prompt.
+  - **Fact recall** – **Hindsight**, a graph-based memory engine, supplies the few most relevant memories each turn.
+  - **Verbatim recall** – full-text search quotes matching moments from old chats. Messages are never deleted; older ones are folded into a rolling summary.
+  - **Time awareness** – the character knows today's date and how long it has been since you last talked.
+- **Streaming Replies**: Responses appear as they are generated.
+- **Any Ollama Model**: Prompts are sent as chat messages, so the model's own template is applied (Llama 3, Mistral, ChatML, Gemma...).
 - **Dynamic Personas**: Create and manage user personas that can be linked to specific characters for tailored interactions.
 - **Lorebook System**: Advanced world-building with "Lore" entries that can be injected into prompts based on context.
 - **Text-to-Speech (TTS)**: High-quality, emotive speech generation using **F5-TTS**, optimized for AMD GPUs via **ROCm**.
@@ -102,6 +109,8 @@ BASIC_AUTH_PASS="password"                  # Admin password
 # Chat Configuration
 OLLAMA_URL=http://127.0.0.1:11434
 OLLAMA_CHAT_MODEL="fluffy/l3-8b-stheno-v3.2"
+# OLLAMA_UTILITY_MODEL="llama3.1:8b"  # Optional: model for summaries, profile and diary (defaults to the chat model)
+OLLAMA_NUM_CTX=12288                  # Context window requested from Ollama on every call
 
 # Hindsight Configuration
 HINDSIGHT_API_URL=http://localhost:8888

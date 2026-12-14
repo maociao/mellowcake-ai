@@ -5,6 +5,7 @@ export interface LLMParams {
     temperature?: number;
     top_p?: number;
     top_k?: number;
+    min_p?: number;
     repeat_penalty?: number;
     num_predict?: number;
     num_ctx?: number;
@@ -17,9 +18,43 @@ export interface ChatMessage {
     content: string;
 }
 
+export interface GenerationStats {
+    promptTokens?: number;
+    completionTokens?: number;
+}
+
+// Ollama applies its own (small) default context unless num_ctx is sent on every request.
+function buildOptions(params: LLMParams) {
+    const options: Record<string, unknown> = {
+        temperature: params.temperature,
+        top_p: params.top_p,
+        top_k: params.top_k,
+        min_p: params.min_p,
+        repeat_penalty: params.repeat_penalty,
+        num_predict: params.num_predict,
+        num_ctx: params.num_ctx || CONFIG.OLLAMA_NUM_CTX,
+        stop: params.stop,
+    };
+    for (const key of Object.keys(options)) {
+        if (options[key] === undefined || options[key] === null) delete options[key];
+    }
+    return options;
+}
+
+async function post(path: string, body: Record<string, unknown>) {
+    const response = await fetch(`${CONFIG.OLLAMA_URL}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keep_alive: CONFIG.OLLAMA_KEEP_ALIVE, ...body }),
+    });
+    if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new Error(`Ollama ${path} failed (${response.status}): ${detail.slice(0, 300)}`);
+    }
+    return response;
+}
+
 export const llmService = {
-
-
     async getModelInfo(model: string) {
         try {
             const response = await fetch(`${CONFIG.OLLAMA_URL}/api/show`, {
@@ -35,69 +70,82 @@ export const llmService = {
         }
     },
 
-    async chat(model: string, messages: ChatMessage[], params: LLMParams = {}) {
+    /**
+     * Chat completion. Ollama applies the model's own prompt template, so this
+     * works for any model family (Llama 3, Mistral, ChatML, Gemma...).
+     */
+    async chat(model: string, messages: ChatMessage[], params: LLMParams = {}): Promise<string> {
         try {
-            const response = await fetch(`${CONFIG.OLLAMA_URL}/api/chat`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    model,
-                    messages,
-                    stream: false, // For now, no streaming to simplify logic
-                    format: params.format,
-                    options: {
-                        temperature: params.temperature,
-                        top_p: params.top_p,
-                        top_k: params.top_k,
-                        repeat_penalty: params.repeat_penalty,
-                        num_predict: params.num_predict,
-                        num_ctx: params.num_ctx,
-                        stop: params.stop,
-                    }
-                }),
+            const response = await post('/api/chat', {
+                model,
+                messages,
+                stream: false,
+                format: params.format,
+                options: buildOptions(params),
             });
-
-            if (!response.ok) throw new Error('Failed to generate response');
-
             const data = await response.json();
-            return data.message.content;
+            return data.message?.content ?? '';
         } catch (error) {
             Logger.error('Error calling Ollama:', error);
             throw error;
         }
     },
 
-    async generate(model: string, prompt: string, params: LLMParams = {}) {
+    /**
+     * Streaming chat completion. Yields text deltas; `stats` is filled in once the stream ends.
+     */
+    async *chatStream(model: string, messages: ChatMessage[], params: LLMParams = {}, stats: GenerationStats = {}): AsyncGenerator<string> {
+        const response = await post('/api/chat', {
+            model,
+            messages,
+            stream: true,
+            options: buildOptions(params),
+        });
+        if (!response.body) throw new Error('Ollama returned no body');
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let newline: number;
+            while ((newline = buffer.indexOf('\n')) !== -1) {
+                const line = buffer.slice(0, newline).trim();
+                buffer = buffer.slice(newline + 1);
+                if (!line) continue;
+                let data: any;
+                try {
+                    data = JSON.parse(line);
+                } catch {
+                    continue;
+                }
+                if (data.error) throw new Error(`Ollama stream error: ${data.error}`);
+                if (data.message?.content) yield data.message.content as string;
+                if (data.done) {
+                    stats.promptTokens = data.prompt_eval_count;
+                    stats.completionTokens = data.eval_count;
+                }
+            }
+        }
+    },
+
+    /** Single-prompt completion for utility tasks (the prompt is wrapped as a user turn by Ollama). */
+    async generate(model: string, prompt: string, params: LLMParams = {}): Promise<string> {
         try {
-            const response = await fetch(`${CONFIG.OLLAMA_URL}/api/generate`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    model,
-                    prompt,
-                    stream: false,
-                    format: params.format,
-                    options: {
-                        temperature: params.temperature,
-                        top_p: params.top_p,
-                        top_k: params.top_k,
-                        repeat_penalty: params.repeat_penalty,
-                        num_predict: params.num_predict,
-                        num_ctx: params.num_ctx,
-                        stop: params.stop,
-                    }
-                }),
+            const response = await post('/api/generate', {
+                model,
+                prompt,
+                stream: false,
+                format: params.format,
+                options: buildOptions(params),
             });
-
-            if (!response.ok) throw new Error('Failed to generate response');
-
             const data = await response.json();
-            return data.response;
+            return data.response ?? '';
         } catch (error) {
             Logger.error('Error calling Ollama generate:', error);
             throw error;
         }
     },
-
-    // Streaming version could be added here
 };

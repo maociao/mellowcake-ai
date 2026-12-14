@@ -5,7 +5,7 @@ const withPWA = require("@ducanh2912/next-pwa").default({
   aggressiveFrontEndNavCaching: false,
   reloadOnOnline: false,
   swcMinify: true,
-  disable: process.env.NODE_ENV === "development",
+  disable: process.env.NODE_ENV === "development" || process.env.DISABLE_PWA === "true",
   workboxOptions: {
     disableDevLogs: true,
     skipWaiting: true,
@@ -15,6 +15,8 @@ const withPWA = require("@ducanh2912/next-pwa").default({
 
 const nextConfig: NextConfig = {
   /* config options here */
+  // Lets a second instance (tests) build somewhere other than the live .next directory.
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   reactCompiler: true,
   serverExternalPackages: ["better-sqlite3"],
 };

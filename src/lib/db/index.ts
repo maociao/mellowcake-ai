@@ -3,8 +3,80 @@ import Database from 'better-sqlite3';
 import * as schema from './schema';
 import path from 'path';
 
-// Ensure the database file exists in a persistent location
-// We'll use the project root for now, or a specific data directory
-const DB_PATH = path.join(process.cwd(), 'mellowcake.db');
+// DB_PATH lets tests and scripts point at a copy of the database.
+const DB_PATH = process.env.DB_PATH || path.join(process.cwd(), 'mellowcake.db');
 const sqlite = new Database(DB_PATH);
+sqlite.pragma('busy_timeout = 5000');
+
+/**
+ * Idempotent, additive schema upgrades. These mirror schema.ts so the app can
+ * start against an older database without running drizzle-kit by hand.
+ * Only ADD COLUMN / CREATE IF NOT EXISTS belongs here - never anything destructive.
+ */
+function ensureSchema() {
+    const hasTable = (name: string) =>
+        !!sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?").get(name);
+    if (!hasTable('chat_sessions')) return; // Fresh database: let drizzle-kit create everything first.
+
+    const columns = (table: string) =>
+        (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(c => c.name);
+    const addColumn = (table: string, column: string, ddl: string) => {
+        if (!columns(table).includes(column)) sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+    };
+
+    addColumn('chat_sessions', 'context_start_message_id', 'integer');
+    addColumn('chat_sessions', 'summarized_up_to_message_id', 'integer');
+    addColumn('chat_sessions', 'last_retained_message_id', 'integer');
+    addColumn('chat_sessions', 'last_diary_message_id', 'integer');
+
+    sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS relationship_profiles (
+            id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+            character_id integer NOT NULL REFERENCES characters(id) ON DELETE cascade,
+            persona_id integer DEFAULT 0 NOT NULL,
+            content text DEFAULT '' NOT NULL,
+            updated_at text DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS diary_entries (
+            id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+            character_id integer NOT NULL REFERENCES characters(id) ON DELETE cascade,
+            persona_id integer DEFAULT 0 NOT NULL,
+            session_id integer,
+            content text NOT NULL,
+            from_message_id integer,
+            to_message_id integer,
+            entry_date text NOT NULL,
+            created_at text DEFAULT CURRENT_TIMESTAMP
+        );
+    `);
+
+    // Full-text index over the raw transcript (verbatim recall of old conversations).
+    if (!hasTable('chat_messages_fts')) {
+        sqlite.exec(`
+            CREATE VIRTUAL TABLE chat_messages_fts USING fts5(content, content='chat_messages', content_rowid='id');
+            CREATE TRIGGER IF NOT EXISTS chat_messages_fts_ai AFTER INSERT ON chat_messages BEGIN
+                INSERT INTO chat_messages_fts(rowid, content) VALUES (new.id, new.content);
+            END;
+            CREATE TRIGGER IF NOT EXISTS chat_messages_fts_ad AFTER DELETE ON chat_messages BEGIN
+                INSERT INTO chat_messages_fts(chat_messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+            END;
+            CREATE TRIGGER IF NOT EXISTS chat_messages_fts_au AFTER UPDATE OF content ON chat_messages BEGIN
+                INSERT INTO chat_messages_fts(chat_messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+                INSERT INTO chat_messages_fts(rowid, content) VALUES (new.id, new.content);
+            END;
+            INSERT INTO chat_messages_fts(chat_messages_fts) VALUES ('rebuild');
+        `);
+    }
+}
+
+try {
+    // IMMEDIATE takes the write lock up front, so when several processes start together
+    // (next build runs many workers) each one waits and then sees the finished upgrade.
+    sqlite.transaction(ensureSchema).immediate();
+} catch (e) {
+    // Never block startup on an upgrade problem; the features that need it degrade gracefully.
+    console.error('[DB] ensureSchema failed:', e);
+}
+
+export const rawSqlite = sqlite;
 export const db = drizzle(sqlite, { schema });

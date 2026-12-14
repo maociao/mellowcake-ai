@@ -6,6 +6,7 @@ import { eq, desc, asc, gte, and, sql } from 'drizzle-orm';
 import { memoryService } from './memory-service';
 import { lorebookService } from './lorebook-service';
 import { personaService } from './persona-service';
+import { profileService } from './profile-service';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
 
@@ -53,17 +54,19 @@ export const chatService = {
                 }
             }
 
+            const profile = await profileService.getContent(character.id, personaId);
+
             const prompt = `You are ${character.name}.
 Description: ${character.description}
 Personality: ${character.personality}
 Scenario: ${character.scenario || 'You are starting a conversation.'}
 
 You are beginning a new chat with ${userName}.
-${contextMemories ? `Here are some things you remember about ${userName}:\n${contextMemories}` : ''}
+${profile ? `What you know about ${userName} and your relationship:\n${profile}\n` : ''}${contextMemories ? `Here are some things you remember about ${userName}:\n${contextMemories}` : ''}
 
 Task: Write an engaging opening message to start this conversation. Be true to your personality and the current scenario. Use ${userName}'s name if appropriate. Keep it to 1-2 sentences.`;
 
-            const response = await llmService.chat(CONFIG.OLLAMA_CHAT_MODEL, [{ role: 'system', content: prompt }]);
+            const response = await llmService.chat(CONFIG.OLLAMA_CHAT_MODEL, [{ role: 'user', content: prompt }], { num_predict: 200 });
             return response || character.firstMessage || `Hello ${userName}.`; // Fallback
 
         } catch (error) {
@@ -302,41 +305,65 @@ Task: Write an engaging opening message to start this conversation. Be true to y
             .where(eq(chatSessions.id, sessionId));
     },
 
-    async summarizeHistory(sessionId: number, messagesToSummarize: { role: string, content: string, name?: string | null }[]) {
+    /**
+     * Folds messages that are leaving the prompt window into the session's rolling summary.
+     * The summary is rewritten as a whole each time so it stays bounded; the messages
+     * themselves are never deleted.
+     */
+    async updateRollingSummary(existingSummary: string | null, messagesToSummarize: { role: string, content: string, name?: string | null }[]) {
         if (messagesToSummarize.length === 0) return null;
 
         const text = messagesToSummarize.map(m => {
-            // Clean content: Remove [GENERATE_IMAGE:...] and ![...](...)
             const cleanedContent = m.content
                 .replace(/\[GENERATE_IMAGE:.*?\]/g, '')
                 .replace(/!\[.*?\]\(.*?\)/g, '')
                 .trim();
-            if (!cleanedContent) return null; // Skip if empty after cleaning (e.g. was just an image)
-            return `${m.name || m.role}: ${cleanedContent} `;
+            if (!cleanedContent) return null; // e.g. the message was only an image
+            return `${m.name || m.role}: ${cleanedContent}`;
         }).filter(Boolean).join('\n');
 
         if (!text) return null;
 
-        const prompt = `Summarize the following chat history into a concise narrative paragraph(3 - 5 sentences) that captures the key events and information. Maintain the style and tone of the story.
-        
-Chat History:
+        const prompt = existingSummary
+            ? `Below is the summary of a conversation so far, followed by the next part of the conversation. Write an updated summary that covers both.
+
+Rules: keep it a concise narrative of at most 300 words. Keep names, decisions, promises, important facts and the current situation. Compress older events more than recent ones. Do not add anything that did not happen. Output only the summary.
+
+SUMMARY SO FAR:
+${existingSummary}
+
+NEXT PART OF THE CONVERSATION:
 ${text}
 
-Summary: `;
+UPDATED SUMMARY:`
+            : `Summarize the following conversation into a concise narrative of at most 200 words. Keep names, decisions, promises, important facts and the current situation. Do not add anything that did not happen. Output only the summary.
 
-        // Use default model
-        // Use configured model
-        const model = CONFIG.OLLAMA_CHAT_MODEL;
+CONVERSATION:
+${text}
 
-        const summary = await llmService.chat(model, [{ role: 'user', content: prompt }], { temperature: 0.4 });
-        return summary;
+SUMMARY:`;
+
+        const summary = await llmService.chat(CONFIG.OLLAMA_UTILITY_MODEL, [{ role: 'user', content: prompt }], { temperature: 0.3, num_predict: 420 });
+        return summary?.trim() || null;
     },
 
-    async deleteMessages(ids: number[]) {
-        if (ids.length === 0) return;
-        for (const id of ids) {
-            await db.delete(chatMessages).where(eq(chatMessages.id, id));
-        }
+    async updateSessionMarkers(sessionId: number, markers: { contextStartMessageId?: number; summarizedUpToMessageId?: number; lastRetainedMessageId?: number; summary?: string }) {
+        return await db.update(chatSessions).set(markers).where(eq(chatSessions.id, sessionId));
+    },
+
+    /** Timestamp of the most recent message exchanged with this character outside the given session. */
+    async getLastMessageTimeElsewhere(characterId: number, personaId: number | null | undefined, excludeSessionId: number): Promise<string | null> {
+        const rows = await db.select({ createdAt: chatMessages.createdAt })
+            .from(chatMessages)
+            .innerJoin(chatSessions, eq(chatMessages.sessionId, chatSessions.id))
+            .where(and(
+                eq(chatSessions.characterId, characterId),
+                sql`${chatSessions.id} != ${excludeSessionId}`,
+                personaId ? eq(chatSessions.personaId, personaId) : sql`1 = 1`
+            ))
+            .orderBy(desc(chatMessages.id))
+            .limit(1);
+        return rows[0]?.createdAt || null;
     },
 
     /**
@@ -437,7 +464,7 @@ Summary: `;
     "${reflectionText}"`;
 
                     const keywordRaw = await llmService.generate(
-                        CONFIG.OLLAMA_CHAT_MODEL,
+                        CONFIG.OLLAMA_UTILITY_MODEL,
                         keywordPrompt,
                         { temperature: 0.1, stop: ['\n'] }
                     );

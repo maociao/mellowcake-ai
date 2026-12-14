@@ -5,6 +5,6 @@ export default defineConfig({
     out: './drizzle',
     dialect: 'sqlite',
     dbCredentials: {
-        url: './mellowcake.db',
+        url: process.env.DB_PATH || './mellowcake.db',
     },
 });

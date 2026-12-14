@@ -1,16 +1,20 @@
 'use client';
 
-import { useEffect, useState, useRef, useMemo } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Image from 'next/image';
 import Link from 'next/link';
 import EmojiPicker, { EmojiClickData, Theme } from 'emoji-picker-react';
-import { VoiceBankModal } from '@/components/VoiceBankModal';
 import { AvatarPicker } from '@/components/AvatarPicker';
 import { PersonaAvatarPicker } from '@/components/PersonaAvatarPicker';
 import { useSettingsStore } from '@/lib/store/settings-store';
 import { Logger } from '@/lib/logger';
 import { stripImageCommands } from '@/lib/text-utils';
+import { readEventStream, visibleStreamText } from '@/lib/stream-client';
+import { RelationshipPanel } from '@/components/RelationshipPanel';
+import { MemoryEditor } from '@/components/MemoryEditor';
+import { VideoManager } from '@/components/VideoManager';
+import { VoiceManager } from '@/components/VoiceManager';
 import { HelpTooltip } from '@/components/ui/HelpTooltip';
 
 interface Message {
@@ -22,6 +26,7 @@ interface Message {
     swipes?: string; // JSON string
     currentIndex?: number;
     audioPaths?: string; // JSON string array of paths
+    streaming?: boolean; // Placeholder while the reply is still being generated
 }
 
 interface CharacterDetails {
@@ -273,689 +278,6 @@ export default function ChatPage() {
         setTimeout(() => setCopiedId(null), 2000);
     };
 
-    // --- Memory Editor Component ---
-    function MemoryEditor({ characterId }: { characterId: number }) {
-        const [memories, setMemories] = useState<any[]>([]);
-        const [viewingGroup, setViewingGroup] = useState<any | null>(null);
-        const [loading, setLoading] = useState(true);
-        const [isCreating, setIsCreating] = useState(false);
-        const [importing, setImporting] = useState(false);
-        const [newContent, setNewContent] = useState('');
-
-        // Pagination & Search
-        const [page, setPage] = useState(0);
-        const [total, setTotal] = useState(0);
-        const [searchQuery, setSearchQuery] = useState('');
-        const [debouncedQuery, setDebouncedQuery] = useState('');
-        const limit = 10;
-
-        // Debounce Search
-        useEffect(() => {
-            const handler = setTimeout(() => {
-                setDebouncedQuery(searchQuery);
-            }, 500);
-            return () => clearTimeout(handler);
-        }, [searchQuery]);
-
-        // Reset page on search change
-        useEffect(() => {
-            setPage(0);
-        }, [debouncedQuery]);
-
-        useEffect(() => {
-            fetchMemories();
-        }, [characterId, page, debouncedQuery]);
-
-        const fetchMemories = async () => {
-            setLoading(true);
-            try {
-                const queryParams = new URLSearchParams({
-                    characterId: characterId.toString(),
-                    limit: limit.toString(),
-                    offset: (page * limit).toString(),
-                    search: debouncedQuery
-                });
-                const res = await fetch(`/api/memories?${queryParams}`);
-                if (res.ok) {
-                    const data = await res.json();
-                    // Handle both new format { memories, total } and legacy array just in case
-                    if (Array.isArray(data)) {
-                        setMemories(data);
-                        setTotal(data.length);
-                    } else {
-                        setMemories(data.memories || []);
-                        setTotal(data.total || 0);
-                    }
-                }
-            } catch (e) {
-                Logger.error('Fetch memories error:', e);
-            } finally {
-                setLoading(false);
-            }
-        };
-
-        const createMemory = async (e: React.FormEvent) => {
-            e.preventDefault();
-            if (!newContent) return;
-            setIsCreating(true);
-            try {
-                const res = await fetch('/api/memories', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        characterId,
-                        content: newContent
-                    })
-                });
-                if (res.ok) {
-                    setNewContent('');
-
-                    fetchMemories();
-                }
-            } catch (e) {
-                Logger.error('Create memory error:', e);
-            } finally {
-                setIsCreating(false);
-            }
-        };
-
-        const deleteMemory = async (id: string | number) => {
-            if (!confirm('Delete this grouped memory document?')) return;
-            try {
-                const res = await fetch(`/api/memories/${id}?characterId=${characterId}&mode=document`, { method: 'DELETE' });
-                if (res.ok) fetchMemories();
-            } catch (e) {
-                Logger.error('Delete memory error:', e);
-            }
-        };
-
-        const exportMemories = () => {
-            window.location.href = `/api/memories/export?characterId=${characterId}`;
-        };
-
-        const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-            const file = e.target.files?.[0];
-            if (!file) return;
-
-            if (!confirm(`Importing "${file.name}". This process may take several minutes for large backups. Continue?`)) {
-                e.target.value = '';
-                return;
-            }
-
-            setImporting(true);
-
-            const reader = new FileReader();
-            reader.onload = async (ev) => {
-                try {
-                    const content = ev.target?.result as string;
-                    const documents = JSON.parse(content);
-                    if (!Array.isArray(documents)) {
-                        alert('Invalid file format: Root must be an array of documents.');
-                        return;
-                    }
-
-                    const res = await fetch('/api/memories/import', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ characterId, documents })
-                    });
-
-                    if (res.ok) {
-                        const result = await res.json();
-                        alert(`Import complete. Success: ${result.success}, Failed: ${result.failed}`);
-                        fetchMemories();
-                    } else {
-                        alert('Import failed.');
-                    }
-                } catch (e) {
-                    alert('Failed to read or parse file.');
-                } finally {
-                    setImporting(false);
-                }
-            };
-            reader.readAsText(file);
-            e.target.value = ''; // Reset
-        };
-
-        const clearBank = async () => {
-            if (!confirm('DANGER: This will delete ALL memories for this character. This action is IRREVERSIBLE. Are you sure?')) return;
-            try {
-                const res = await fetch(`/api/memories/bank?characterId=${characterId}`, { method: 'DELETE' });
-                if (res.ok) {
-                    alert('Memory bank cleared.');
-                    fetchMemories();
-                } else {
-                    alert('Failed to clear bank.');
-                }
-            } catch (e) {
-                Logger.error('Clear bank error:', e);
-            }
-        };
-
-        // Grouping Logic: Group by documentId. If missing, treat as single item.
-        const groupedMemories = useMemo(() => {
-            const groups: { [key: string]: any[] } = {};
-            memories.forEach(mem => {
-                const key = mem.documentId || mem.id;
-                if (!groups[key]) groups[key] = [];
-                groups[key].push(mem);
-            });
-            return Object.values(groups).map(items => ({
-                id: items[0].documentId || items[0].id,
-                items,
-                isDocument: !!items[0].documentId,
-                primaryContent: items[0].content, // Show first item's content
-                timestamp: items[0].createdAt
-            }));
-        }, [memories]);
-
-        return (
-            <div className="space-y-4">
-                {/* Data Management Actions */}
-                <div className="flex flex-wrap gap-2 justify-end mb-4 border-b border-gray-700 pb-4">
-                    <button
-                        onClick={exportMemories}
-                        className="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded text-sm flex items-center gap-2"
-                        title="Download all memories as JSON"
-                    >
-                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
-                        </svg>
-                        Export
-                    </button>
-
-                    <label className={`bg-purple-600 hover:bg-purple-500 text-white px-3 py-1 rounded text-sm flex items-center gap-2 cursor-pointer transition-colors ${importing ? 'opacity-70 cursor-not-allowed pointer-events-none' : ''}`}>
-                        {importing ? (
-                            <svg className="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                            </svg>
-                        ) : (
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-                            </svg>
-                        )}
-                        {importing ? 'Importing...' : 'Import'}
-                        <input type="file" accept=".json" onChange={handleImport} className="hidden" disabled={importing} />
-                    </label>
-
-                    <button
-                        onClick={clearBank}
-                        className="bg-red-600 hover:bg-red-500 text-white px-3 py-1 rounded text-sm flex items-center gap-2"
-                        title="Delete entire memory bank"
-                    >
-                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                        </svg>
-                        Clear Bank
-                    </button>
-                </div>
-
-                <div className="bg-gray-700 p-4 rounded">
-                    <h4 className="font-bold mb-2">Add New Memory</h4>
-                    <form onSubmit={createMemory} className="space-y-2">
-                        <input
-                            placeholder="Memory Content (e.g. User likes apples)"
-                            className="w-full bg-gray-800 rounded p-2 text-white"
-                            value={newContent}
-                            onChange={e => setNewContent(e.target.value)}
-                        />
-
-                        <button
-                            type="submit"
-                            disabled={isCreating}
-                            className={`bg-green-600 hover:bg-green-500 text-white px-3 py-1 rounded text-sm flex items-center gap-2 ${isCreating ? 'opacity-50 cursor-not-allowed' : ''}`}
-                        >
-                            {isCreating ? (
-                                <>
-                                    <svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                                    </svg>
-                                    Adding...
-                                </>
-                            ) : 'Add Memory'}
-                        </button>
-                    </form>
-                </div>
-
-                {/* Search Bar */}
-                <div className="bg-gray-700 p-2 rounded flex gap-2">
-                    <input
-                        placeholder="Search / Filter memories..."
-                        className="w-full bg-gray-800 rounded p-2 text-white text-sm"
-                        value={searchQuery}
-                        onChange={e => setSearchQuery(e.target.value)}
-                    />
-                    {searchQuery && (
-                        <button
-                            onClick={() => setSearchQuery('')}
-                            className="bg-gray-600 hover:bg-gray-500 text-white px-3 rounded text-sm"
-                        >
-                            Clear
-                        </button>
-                    )}
-                </div>
-
-                <div className="space-y-2 max-h-60 overflow-y-auto">
-                    {loading ? <p className="text-gray-400">Loading...</p> : groupedMemories.map((group: any) => (
-                        <div key={group.id} className="bg-gray-700 p-3 rounded flex justify-between items-start group">
-                            <div className="flex-1">
-                                <div className="text-sm text-white mb-1">
-                                    {group.items.length > 1 && (
-                                        <span className="bg-blue-900 text-blue-200 text-xs px-1.5 py-0.5 rounded mr-2">
-                                            {group.items.length} chunks
-                                        </span>
-                                    )}
-                                    {group.primaryContent}
-                                </div>
-
-                                <div className="text-[10px] text-gray-500 flex gap-2 items-center">
-                                    <span>{new Date(group.timestamp).toLocaleString()}</span>
-                                    {group.items.length > 1 && (
-                                        <button
-                                            onClick={() => setViewingGroup(group)}
-                                            className="text-blue-400 hover:text-blue-300 hover:underline italic bg-transparent border-0 p-0 cursor-pointer"
-                                        >
-                                            + {group.items.length - 1} related memories
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
-
-                            {/* ONLY show delete button if it's a document (has chunk_id/documentId) */}
-                            {group.isDocument && (
-                                <button
-                                    onClick={() => deleteMemory(group.id)}
-                                    className="text-red-400 hover:text-red-300 md:opacity-0 md:group-hover:opacity-100 transition-opacity p-2 ml-2"
-                                    title="Delete entire conversation/document"
-                                >
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5">
-                                        <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                                    </svg>
-                                </button>
-                            )}
-                        </div>
-                    ))}
-                    {!loading && groupedMemories.length === 0 && <p className="text-gray-500 text-center">No memories found.</p>}
-                </div>
-
-                {/* Pagination Controls */}
-                {!loading && total > 0 && (
-                    <div className="flex justify-between items-center text-sm pt-2 border-t border-gray-600">
-                        <div>
-                            Showing {page * limit + 1}-{Math.min((page + 1) * limit, total)} of {total}
-                        </div>
-                        <div className="flex gap-2">
-                            <button
-                                disabled={page === 0}
-                                onClick={() => setPage(p => Math.max(0, p - 1))}
-                                className={`px-3 py-1 rounded bg-gray-600 text-white ${page === 0 ? 'opacity-50 cursor-not-allowed' : 'hover:bg-gray-500'}`}
-                            >
-                                Prev
-                            </button>
-                            <button
-                                disabled={(page + 1) * limit >= total}
-                                onClick={() => setPage(p => p + 1)}
-                                className={`px-3 py-1 rounded bg-gray-600 text-white ${(page + 1) * limit >= total ? 'opacity-50 cursor-not-allowed' : 'hover:bg-gray-500'}`}
-                            >
-                                Next
-                            </button>
-                        </div>
-                    </div>
-                )}
-                {/* View Group Modal */}
-                {viewingGroup && (
-                    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-                        <div className="bg-gray-800 rounded-lg p-6 max-w-2xl w-full shadow-xl border border-gray-700 max-h-[80vh] flex flex-col">
-                            <div className="flex justify-between items-center mb-4">
-                                <h3 className="text-lg font-bold text-white">
-                                    Related Memories ({viewingGroup.items.length})
-                                </h3>
-                                <button
-                                    onClick={() => setViewingGroup(null)}
-                                    className="text-gray-400 hover:text-white"
-                                >
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
-                                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                                    </svg>
-                                </button>
-                            </div>
-
-                            <div className="flex-1 overflow-y-auto space-y-2 pr-2">
-                                {viewingGroup.items.map((mem: any) => (
-                                    <div key={mem.id} className="bg-gray-700/50 p-3 rounded border border-gray-600">
-                                        <p className="text-sm text-gray-200 whitespace-pre-wrap">{mem.content}</p>
-                                        <p className="text-[10px] text-gray-500 mt-1">{new Date(mem.createdAt).toLocaleString()}</p>
-                                    </div>
-                                ))}
-                            </div>
-
-                            <div className="mt-4 flex justify-end">
-                                <button
-                                    onClick={() => setViewingGroup(null)}
-                                    className="bg-gray-600 hover:bg-gray-500 text-white px-4 py-2 rounded text-sm"
-                                >
-                                    Close
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                )}
-            </div>
-        );
-    }
-
-    // --- Video Manager Component ---
-    function VideoManager({ characterId }: { characterId: number }) {
-        const [videos, setVideos] = useState<any[]>([]);
-        const [loading, setLoading] = useState(true);
-        const [generating, setGenerating] = useState(false);
-        const [status, setStatus] = useState<string>('');
-
-        useEffect(() => {
-            fetchVideos();
-        }, [characterId]);
-
-        const fetchVideos = async () => {
-            setLoading(true);
-            try {
-                const res = await fetch(`/api/videos?characterId=${characterId}`);
-                if (res.ok) setVideos(await res.json());
-            } catch (e) {
-                Logger.error('Fetch videos error:', e);
-            } finally {
-                setLoading(false);
-            }
-        };
-
-        const generateVideo = async () => {
-            if (generating) return;
-            setGenerating(true);
-            setStatus('Initializing generation...');
-            try {
-                const res = await fetch('/api/videos/generate', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ characterId })
-                });
-
-                if (!res.ok) throw new Error('Failed to start generation');
-
-                const { promptId } = await res.json();
-                setStatus('Queued in ComfyUI...');
-
-                // Poll for status
-                const poll = setInterval(async () => {
-                    try {
-                        const statusRes = await fetch(`/api/videos/status?promptId=${promptId}&characterId=${characterId}`);
-                        const statusData = await statusRes.json();
-
-                        if (statusData.status === 'completed') {
-                            clearInterval(poll);
-                            setGenerating(false);
-                            setStatus('Generation complete!');
-                            fetchVideos();
-                            setTimeout(() => setStatus(''), 3000);
-                        } else if (statusData.status === 'failed' || statusData.status === 'unknown') {
-                            clearInterval(poll);
-                            setGenerating(false);
-                            setStatus(`Generation failed: ${statusData.error || 'Unknown error'}`);
-                        } else {
-                            setStatus('Generating... (this may take a few minutes)');
-                        }
-                    } catch (e) {
-                        Logger.error('Polling error', e);
-                    }
-                }, 5000); // Poll every 5 seconds
-
-            } catch (e: any) {
-                Logger.error('Video generation error:', e);
-                setGenerating(false);
-                setStatus(`Error: ${e.message}`);
-            }
-        };
-
-        const deleteVideo = async (id: number) => {
-            if (!confirm('Delete this video?')) return;
-            try {
-                const res = await fetch(`/api/videos/${id}`, { method: 'DELETE' });
-                if (res.ok) fetchVideos();
-            } catch (e) {
-                Logger.error('Delete video error:', e);
-            }
-        };
-
-        const setDefault = async (id: number) => {
-            try {
-                const res = await fetch(`/api/videos/${id}`, {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ isDefault: true })
-                });
-                if (res.ok) fetchVideos();
-            } catch (e) {
-                Logger.error('Set default video error:', e);
-            }
-        };
-
-        return (
-            <div className="space-y-4">
-                <div className="bg-gray-700 p-4 rounded">
-                    <div className="flex justify-between items-center mb-4">
-                        <h4 className="font-bold">Character Videos</h4>
-                        <button
-                            onClick={generateVideo}
-                            disabled={generating}
-                            className={`px-4 py-2 rounded text-white text-sm ${generating ? 'bg-gray-500 cursor-not-allowed' : 'bg-purple-600 hover:bg-purple-500'}`}
-                        >
-                            {generating ? 'Generating...' : 'Generate New Video'}
-                        </button>
-                    </div>
-                    {status && <div className="text-sm text-yellow-400 mb-4 animate-pulse">{status}</div>}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-h-[60vh] overflow-y-auto">
-                        {loading ? <p className="text-gray-400">Loading...</p> : videos.map(video => (
-                            <div key={video.id} className="bg-gray-800 p-2 rounded relative group">
-                                <video
-                                    src={video.filePath}
-                                    className="w-full aspect-[3/2] object-cover rounded bg-black"
-                                    controls
-                                    preload="metadata"
-                                />
-                                <div className="mt-2 flex justify-between items-center">
-                                    <div className="text-xs text-gray-400">{new Date(video.createdAt).toLocaleString()}</div>
-                                    <div className="flex space-x-2">
-                                        <button
-                                            onClick={() => setDefault(video.id)}
-                                            className={`text-xs px-2 py-1 rounded ${video.isDefault ? 'bg-green-600 text-white' : 'bg-gray-600 text-gray-300 hover:bg-gray-500'}`}
-                                            disabled={video.isDefault}
-                                        >
-                                            {video.isDefault ? 'Default' : 'Set Default'}
-                                        </button>
-                                        <button onClick={() => deleteVideo(video.id)} className="text-red-400 hover:text-red-300 p-1">
-                                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
-                                                <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                                            </svg>
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        ))}
-                        {!loading && videos.length === 0 && <p className="text-gray-500 col-span-2 text-center py-4">No videos generated yet.</p>}
-                    </div>
-                </div>
-            </div>
-        );
-
-    }
-
-    // --- Voice Manager Component ---
-    function VoiceManager({ characterId, currentVoice, currentText, currentSpeed, currentVoiceName }: { characterId: number, currentVoice?: string, currentText?: string, currentSpeed?: number, currentVoiceName?: string }) {
-        const [uploading, setUploading] = useState(false);
-        const [showVoiceBank, setShowVoiceBank] = useState(false);
-        const [speed, setSpeed] = useState(currentSpeed || 1.0);
-
-        const handleSaveSpeed = async () => {
-            try {
-                await fetch(`/api/characters/${characterId}`, {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ voiceSpeed: speed })
-                });
-                loadData();
-                alert('Voice speed saved!');
-            } catch (e) {
-                Logger.error('Failed to save speed:', e);
-                alert('Failed to save speed');
-            }
-        };
-
-        const handleSelectVoice = async (voiceId: number) => {
-            try {
-                await fetch(`/api/characters/${characterId}`, {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ voiceId })
-                });
-                loadData();
-            } catch (e) {
-                Logger.error('Failed to assign voice:', e);
-                alert('Failed to assign voice');
-            }
-        };
-
-        const handleUnassign = async () => {
-            if (!confirm('Unassign voice?')) return;
-            try {
-                await fetch(`/api/characters/${characterId}`, {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ voiceId: null })
-                });
-                loadData();
-            } catch (e) {
-                Logger.error('Failed to unassign voice:', e);
-                alert('Failed to unassign voice');
-            }
-        };
-
-        return (
-            <div className="space-y-4">
-                <div className="bg-gray-700 p-4 rounded">
-                    <h4 className="font-bold mb-4">Voice Settings</h4>
-
-                    {currentVoice ? (
-                        <div className="mb-6 p-4 bg-gray-800 rounded">
-                            <h5 className="text-sm text-gray-400 mb-2">Assigned Voice</h5>
-                            <div className="flex justify-between items-center mb-2">
-                                <span className="text-white font-medium">{currentVoiceName || 'Unknown Voice'}</span>
-                                <button onClick={handleUnassign} className="text-xs text-red-400 hover:text-red-300">Unassign</button>
-                            </div>
-                            <audio controls src={`/voices/${currentVoice.split('/').pop()}`} className="w-full mb-2" />
-                            {/* We detect path logic here: if it's full path or relative. 
-                                The API returns logic already does fallback, but for audio src here we derived.
-                                Ideally API should return a web-accessible URL.
-                                Let's assume currentVoice is the API-derived path or we construct: 
-                                If it's linked voice, it's just filename.
-                            */}
-                        </div>
-                    ) : (
-                        <div className="mb-6 p-4 bg-gray-800 rounded text-center text-gray-500 text-sm">
-                            No voice assigned. Use the Voice Bank to select one.
-                        </div>
-                    )}
-
-                    <div className="mb-6 p-4 bg-gray-800 rounded">
-                        <label className="block text-sm font-medium text-gray-400 mb-2 flex items-center gap-2">
-                            Voice Speed: {speed.toFixed(1)}x
-                            <HelpTooltip text="Adjust the speaking rate of the generated voice. 1.0 is normal speed." side="top" />
-                        </label>
-                        <input
-                            type="range"
-                            min="0.5"
-                            max="2.0"
-                            step="0.1"
-                            value={speed}
-                            onChange={e => setSpeed(parseFloat(e.target.value))}
-                            className="w-full"
-                        />
-                        <div className="flex justify-between text-xs text-gray-500 mt-1">
-                            <span>0.5x (Slower)</span>
-                            <span>1.0x (Normal)</span>
-                            <span>2.0x (Faster)</span>
-                        </div>
-                        <button onClick={handleSaveSpeed} className="mt-2 bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded text-xs">
-                            Save Speed
-                        </button>
-                    </div>
-
-                    <button
-                        onClick={() => setShowVoiceBank(true)}
-                        className="bg-purple-600 hover:bg-purple-500 text-white px-4 py-2 rounded w-full"
-                    >
-                        Open Voice Bank
-                    </button>
-                </div>
-
-                <VoiceBankModal
-                    isOpen={showVoiceBank}
-                    onClose={() => setShowVoiceBank(false)}
-                    onSelect={handleSelectVoice}
-                />
-
-                {currentVoice && (
-                    <div className="bg-gray-700 p-4 rounded">
-                        <h4 className="font-bold mb-4">Test Voice</h4>
-                        <div className="space-y-4">
-                            <input
-                                id="test-voice-input"
-                                className="w-full bg-gray-800 rounded p-2 text-white text-sm"
-                                placeholder="Type something to speak..."
-                                defaultValue="Hello, I am ready to chat."
-                            />
-                            <button
-                                onClick={async (e) => {
-                                    const btn = e.currentTarget;
-                                    const input = document.getElementById('test-voice-input') as HTMLInputElement;
-                                    const text = input.value;
-                                    if (!text) return;
-
-                                    btn.disabled = true;
-                                    btn.textContent = 'Generating...';
-
-                                    try {
-                                        const res = await fetch('/api/tts', {
-                                            method: 'POST',
-                                            headers: { 'Content-Type': 'application/json' },
-                                            body: JSON.stringify({ text, characterId })
-                                        });
-                                        if (res.ok) {
-                                            const blob = await res.blob();
-                                            const url = URL.createObjectURL(blob);
-                                            const audio = new Audio(url);
-                                            audio.play();
-                                        } else {
-                                            alert('TTS Generation failed');
-                                        }
-                                    } catch (err) {
-                                        Logger.error('Error generating TTS:', err);
-                                        alert('Error generating TTS');
-                                    } finally {
-                                        btn.disabled = false;
-                                        btn.textContent = 'Test Voice';
-                                    }
-                                }}
-                                className="bg-purple-600 hover:bg-purple-500 text-white px-4 py-2 rounded w-full"
-                            >
-                                Test Voice
-                            </button>
-                        </div>
-                    </div>
-                )}
-            </div>
-        );
-    }
 
 
 
@@ -1412,8 +734,12 @@ export default function ChatPage() {
     // Scroll to bottom only when new messages are added
     const prevMessagesLength = useRef(messages.length);
     useEffect(() => {
+        const streaming = messages[messages.length - 1]?.streaming;
         if (messages.length > prevMessagesLength.current) {
             messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        } else if (streaming) {
+            // Follow the reply as it grows
+            messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
         }
         prevMessagesLength.current = messages.length;
     }, [messages]);
@@ -1440,7 +766,22 @@ export default function ChatPage() {
                 })
             });
             if (res.ok) {
-                const updatedMsg = await res.json();
+                const original = messages.find(m => m.id === messageId);
+                let streamed = '';
+                let updatedMsg;
+                try {
+                    const done = await readEventStream(res, event => {
+                        if (event.type !== 'token') return;
+                        streamed += event.text;
+                        const visible = visibleStreamText(streamed);
+                        if (visible) setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, content: visible } : m)));
+                    });
+                    updatedMsg = done.message;
+                } catch (streamError) {
+                    // Put the previous text back if generation failed half way
+                    if (original) setMessages(prev => prev.map(m => (m.id === messageId ? original : m)));
+                    throw streamError;
+                }
                 setMessages(prev => prev.map(m => (m.id === messageId ? updatedMsg : m)));
 
                 // Autoplay Logic
@@ -1595,15 +936,30 @@ export default function ChatPage() {
 
             if (!response.ok) throw new Error('Failed to send message');
 
-            const { userMessage: savedUserMsg, assistantMessage: assistantMsg } = await response.json();
-
-            // Update messages: Replace the optimistic user message (last one) with the saved one, and add assistant message
-            setMessages(prev => {
-                const newMessages = [...prev];
-                // Replace the last message (optimistic user message) with the saved one containing the ID
-                newMessages[newMessages.length - 1] = savedUserMsg;
-                return [...newMessages, assistantMsg];
+            let streamed = '';
+            const done = await readEventStream(response, event => {
+                if (event.type === 'user') {
+                    // Replace the optimistic user message (last one) with the saved one containing the ID
+                    setMessages(prev => {
+                        const newMessages = [...prev];
+                        newMessages[newMessages.length - 1] = event.message;
+                        return newMessages;
+                    });
+                } else if (event.type === 'token') {
+                    streamed += event.text;
+                    const visible = visibleStreamText(streamed);
+                    if (!visible) return;
+                    setMessages(prev => {
+                        const last = prev[prev.length - 1];
+                        if (last?.streaming) return [...prev.slice(0, -1), { ...last, content: visible }];
+                        return [...prev, { role: 'assistant', content: visible, streaming: true }];
+                    });
+                }
             });
+            const assistantMsg = done.assistantMessage;
+
+            // Swap the streaming placeholder for the saved message (trimmed, with its ID)
+            setMessages(prev => [...prev.filter(m => !m.streaming), assistantMsg]);
 
             // Autoplay Logic
             if (autoplay && assistantMsg) {
@@ -1613,7 +969,7 @@ export default function ChatPage() {
             }
         } catch (error) {
             Logger.error('Error sending message:', error);
-            setMessages(prev => [...prev, { role: 'assistant', content: 'Error: Failed to get response.' }]);
+            setMessages(prev => [...prev.filter(m => !m.streaming), { role: 'assistant', content: 'Error: Failed to get response.' }]);
         } finally {
             setIsLoading(false);
         }
@@ -1718,8 +1074,13 @@ export default function ChatPage() {
                 })
             });
             if (res.ok) {
-                const data = await res.json();
-                setInput(data.content);
+                let streamed = '';
+                const done = await readEventStream(res, event => {
+                    if (event.type !== 'token') return;
+                    streamed += event.text;
+                    setInput(streamed.trimStart());
+                });
+                setInput(done.content);
             }
         } catch (e) {
             Logger.error('Failed to impersonate', e);
@@ -2328,12 +1689,16 @@ export default function ChatPage() {
                                 </div>
                             </form>
                         ) : charEditTab === 'memories' ? (
-                            <MemoryEditor characterId={character.id} />
+                            <>
+                                <RelationshipPanel characterId={character.id} personaId={selectedPersonaId} />
+                                <MemoryEditor characterId={character.id} />
+                            </>
                         ) : charEditTab === 'videos' ? (
                             <VideoManager characterId={character.id} />
                         ) : (
                             <VoiceManager
                                 characterId={character.id}
+                                onChanged={loadData}
                                 currentVoice={character.voice?.filePath || character.voiceSample}
                                 currentText={character.voiceSampleText}
                                 currentSpeed={character.voiceSpeed}
@@ -2740,6 +2105,7 @@ export default function ChatPage() {
                                             try {
                                                 const parsed = JSON.parse(viewingPrompt);
                                                 if (parsed.prompt) content = parsed.prompt;
+                                                else if (Array.isArray(parsed.messages)) content = parsed.messages.map((m: any) => `[${m.role}]\n${m.content}`).join('\n\n');
                                             } catch (e) { }
                                             navigator.clipboard.writeText(content);
                                         }}
@@ -2761,7 +2127,8 @@ export default function ChatPage() {
                                 try {
                                     const parsed = JSON.parse(viewingPrompt);
                                     if (parsed.breakdown) {
-                                        content = parsed.prompt;
+                                        content = parsed.prompt
+                                            || (Array.isArray(parsed.messages) ? parsed.messages.map((m: any) => `[${m.role}]\n${m.content}`).join('\n\n') : '');
                                         stats = parsed;
                                     }
                                 } catch (e) {
@@ -3014,7 +2381,7 @@ export default function ChatPage() {
                     )
                 })}
 
-                {isLoading && (
+                {isLoading && !messages.some(m => m.streaming) && (
                     <div className="flex justify-start">
                         <div className="bg-gray-700 text-gray-100 rounded-2xl rounded-bl-none px-4 py-2">
                             <span className="animate-pulse">...</span>

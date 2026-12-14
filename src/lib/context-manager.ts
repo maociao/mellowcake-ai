@@ -1,428 +1,345 @@
-import { characters, personas, chatMessages, memories } from '@/lib/db/schema';
+import { characters, personas, chatMessages } from '@/lib/db/schema';
+import type { ChatMessage } from '@/services/llm-service';
 
-
-// Helper types based on schema
 type DBCharacter = typeof characters.$inferSelect;
 type DBPersona = typeof personas.$inferSelect;
 type DBMessage = typeof chatMessages.$inferSelect & { name?: string | null };
-type DBMemory = typeof memories.$inferSelect;
+
+export interface ContextMemory {
+    content: string;
+    createdAt?: string | null;
+    score?: number;
+}
+
+export interface ContextDiaryEntry {
+    content: string;
+    entryDate: string;
+}
+
+export interface ContextExcerpt {
+    date: string;
+    text: string;
+}
+
+export interface BuildContextInput {
+    mode: 'chat' | 'impersonate';
+    character: DBCharacter;
+    persona: DBPersona | null;
+    linkedCharacter?: DBCharacter | null;
+    history: DBMessage[];
+    /** First message id that should still be sent verbatim (persisted window start). */
+    contextStartMessageId?: number | null;
+    summary?: string | null;
+    memories?: ContextMemory[];
+    staticLore?: { content: string; createdAt: string }[];
+    dynamicLore?: { content: string; createdAt: string }[];
+    profile?: string | null;
+    diary?: ContextDiaryEntry[];
+    excerpts?: ContextExcerpt[];
+    /** e.g. "3 days" - time since the previous conversation, when it is worth mentioning. */
+    lastSeenGap?: string | null;
+    responseStyle?: 'short' | 'long';
+    numCtx: number;
+    numPredict: number;
+    now?: Date;
+}
+
+export interface ContextBreakdown {
+    system: number;
+    memories: number;
+    lorebook: number;
+    history: number;
+    summary: number;
+    total: number;
+}
+
+export interface BuildContextResult {
+    messages: ChatMessage[];
+    breakdown: ContextBreakdown;
+    estimatedTokens: number;
+    /** Id of the first history message that made it into the prompt. */
+    windowStartMessageId: number | null;
+    /** Set when history overflowed the budget: persist this as the new window start. */
+    newContextStartMessageId: number | null;
+    /** Messages that were left out of the prompt (already or newly outside the window). */
+    droppedMessages: DBMessage[];
+}
+
+/**
+ * Conservative token estimate. English prose is ~4 chars/token on Llama/Mistral
+ * tokenizers; roleplay text with asterisks, ellipses and emoji runs denser.
+ */
+export function estimateTokens(text: string): number {
+    return Math.ceil((text || '').length / 3.2);
+}
+
+/** SQLite CURRENT_TIMESTAMP is UTC without a zone marker; ISO strings pass through. */
+export function parseDbDate(value: string | null | undefined): Date | null {
+    if (!value) return null;
+    const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) ? value.replace(' ', 'T') + 'Z' : value;
+    const date = new Date(iso);
+    return isNaN(date.getTime()) ? null : date;
+}
+
+export function formatTimeAgo(date: Date, now: Date = new Date()): string {
+    const diffMin = Math.floor((now.getTime() - date.getTime()) / 60000);
+    const diffHour = Math.floor(diffMin / 60);
+    const diffDay = Math.floor(diffHour / 24);
+    const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+    if (diffDay >= 365) return plural(Math.floor(diffDay / 365), 'year');
+    if (diffDay >= 60) return plural(Math.floor(diffDay / 30), 'month');
+    if (diffDay >= 14) return plural(Math.floor(diffDay / 7), 'week');
+    if (diffDay >= 1) return plural(diffDay, 'day');
+    if (diffHour >= 1) return plural(diffHour, 'hour');
+    if (diffMin >= 1) return plural(diffMin, 'minute');
+    return 'moments';
+}
+
+export function cleanMessageContent(content: string): string {
+    return (content || '')
+        .replace(/\[GENERATE_IMAGE:.*?\]/g, '') // generation tags
+        .replace(/!\[.*?\]\(.*?\)/g, '') // markdown images
+        .trim();
+}
+
+const IMAGE_GEN_INSTRUCTION = `[Image Generation]
+You can generate an image to illustrate the current scene, an object, or your appearance. To do this, include the following tag at the end of your response:
+[GENERATE_IMAGE: <very detailed visual description of characters, clothing, objects, setting, and lighting>]
+Use this feature when the user asks for a picture OR on your own initiative if the moment merits a visual aid (e.g. changing clothes, entering a new location, showing an item). Use commas to separate details and parentheses to group related details. Do not use character names, just use descriptions of their appearance. Do not ask for permission, just do it.`;
+
+function describe(name: string, c: DBCharacter, replace: (t: string) => string): string {
+    const parts: string[] = [];
+    if (c.appearance) parts.push(`${name}'s appearance: ${replace(c.appearance)}`);
+    if (c.personality) parts.push(`${name}'s personality: ${replace(c.personality)}`);
+    if (c.description) parts.push(replace(c.description));
+    return parts.join('\n');
+}
 
 export const contextManager = {
-    buildContext(
-        character: DBCharacter,
-        persona: DBPersona | null,
-        history: DBMessage[],
-        relevantMemories: DBMemory[] = []
-    ) {
+    /**
+     * Builds the message list for /api/chat.
+     *
+     * Layout is chosen so the long, stable part of the prompt stays byte-identical
+     * between turns (Ollama reuses its KV cache for an unchanged prefix):
+     *
+     *   system     - instructions, character, persona, scenario, always-on lore,
+     *                relationship profile, diary, story summary        (stable)
+     *   history    - verbatim recent messages inside a persisted window (append-only)
+     *   system     - date/time, recalled memories, triggered lore,
+     *                past excerpts; placed just before the latest turn  (changes every turn)
+     *   last turn
+     */
+    buildChatMessages(input: BuildContextInput): BuildContextResult {
+        const { mode, character, persona, history } = input;
+        const now = input.now || new Date();
+        const responseStyle = input.responseStyle || 'long';
         const charName = character.name;
         const userName = persona?.name || 'User';
+        const linkedCharacter = input.linkedCharacter || null;
 
-        const replaceVariables = (text: string) => {
-            if (!text) return '';
-            return text
-                .replace(/{{char}}/gi, charName)
-                .replace(/{{user}}/gi, userName);
-        };
+        const replaceVariables = (text: string) =>
+            (text || '').replace(/{{char}}/gi, charName).replace(/{{user}}/gi, userName);
+        // A character card used AS the user: its {{char}} is the user, its {{user}} is the character.
+        const replaceLinkedVariables = (text: string) =>
+            (text || '').replace(/{{char}}/gi, userName).replace(/{{user}}/gi, charName);
 
-        const systemPromptParts = [];
+        // In chat mode the model speaks as the character; in impersonate mode as the user.
+        const selfName = mode === 'chat' ? charName : userName;
+        const otherName = mode === 'chat' ? userName : charName;
 
-        // 1. Character Description & Personality
-        if (character.description) {
-            systemPromptParts.push(`[Character Description]\n${replaceVariables(character.description)}`);
+        // ---------- Stable system prompt ----------
+        const sys: string[] = [];
+        const styleLine = responseStyle === 'short'
+            ? `Respond with 2 or 3 sentences, like a text message. Use emojis to express emotion. Use ellipses (...) for pauses and commas for natural breaks in speech.`
+            : `Responses should be short and conversational. Italicize actions and descriptions with asterisks, and avoid quotation marks. Use markdown. Use ellipses (...) for pauses and commas for natural breaks in speech to convey emotion.`;
+
+        if (mode === 'chat') {
+            sys.push(responseStyle === 'short'
+                ? `You are ${charName}. You are exchanging text messages with ${userName}. Write ${charName}'s next reply. Reply as ${charName} only, never as ${userName}.`
+                : `You are ${charName}, a roleplay character. You are interacting with ${userName}. Write ${charName}'s next reply in a fictional roleplay. Reply as ${charName} only, never as ${userName}.`);
+        } else {
+            sys.push(`You are ${userName}. You are talking to ${charName}. Write ${userName}'s next reply. Reply as ${userName} only, never as ${charName}.`);
         }
-        if (character.personality) {
-            systemPromptParts.push(`[Personality]\n${replaceVariables(character.personality)}`);
+        sys.push(styleLine);
+        sys.push(`Stay consistent with everything you know: your character, your shared history with ${otherName}, and the memories provided. Refer to past events naturally when they are relevant; never invent memories that contradict them.`);
+        sys.push(`NSFW: NSFW/Smut is allowed.`);
+
+        sys.push(`\n[${charName}]`);
+        sys.push(describe(charName, character, replaceVariables));
+
+        if (linkedCharacter) {
+            sys.push(`\n[${userName}]`);
+            sys.push(describe(userName, linkedCharacter, replaceLinkedVariables));
+        } else if (persona) {
+            sys.push(`\n[${userName}]`);
+            sys.push(replaceVariables(persona.description || ''));
         }
 
-        // 2. Scenario
         if (character.scenario) {
-            systemPromptParts.push(`[Scenario]\n${replaceVariables(character.scenario)}`);
+            sys.push(`\n[Scenario]`);
+            sys.push(replaceVariables(character.scenario));
         }
 
-        // 3. Persona
-        if (persona) {
-            systemPromptParts.push(`[User Persona]\nName: ${persona.name}\n${replaceVariables(persona.description || '')}`);
+        if (mode === 'chat' && character.systemPrompt) {
+            sys.push(`\n${replaceVariables(character.systemPrompt)}`);
         }
 
-        // 4. Memories
-        if (relevantMemories.length > 0) {
-            const memoryText = relevantMemories.map(m => `- ${replaceVariables(m.content)}`).join('\n');
-            systemPromptParts.push(`[Memories]\n${memoryText}`);
+        const byAge = <T extends { createdAt: string }>(entries: T[]) =>
+            [...entries].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+        const staticLore = byAge(input.staticLore || []);
+        if (staticLore.length > 0) {
+            sys.push(`\n[World Info]`);
+            sys.push(staticLore.map(e => replaceVariables(e.content)).join('\n'));
         }
 
-        // 5. Custom System Prompt (if any)
-        if (character.systemPrompt) {
-            systemPromptParts.push(`[System Instruction]\n${replaceVariables(character.systemPrompt)}`);
+        const profile = (input.profile || '').trim();
+        if (profile) {
+            sys.push(`\n[What ${charName} knows about ${userName} and their relationship]`);
+            sys.push(replaceVariables(profile));
         }
 
-        const systemMessage = {
-            role: 'system' as const,
-            content: systemPromptParts.join('\n\n')
+        const diary = input.diary || [];
+        if (diary.length > 0) {
+            sys.push(`\n[${charName}'s diary - recent entries, oldest first]`);
+            for (const entry of diary) {
+                const date = parseDbDate(entry.entryDate);
+                const label = date
+                    ? date.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
+                    : entry.entryDate;
+                sys.push(`${label}: ${replaceVariables(entry.content)}`);
+            }
+        }
+
+        if (mode === 'chat') sys.push(`\n${IMAGE_GEN_INSTRUCTION}`);
+
+        const summary = (input.summary || '').trim();
+        if (summary) {
+            sys.push(`\n[The story so far - earlier parts of this conversation, summarized]`);
+            sys.push(summary);
+        }
+
+        const systemContent = sys.filter(s => s !== '').join('\n');
+
+        // ---------- Per-turn context (changes every turn; injected late) ----------
+        const turn: string[] = [];
+        turn.push(`[Current context]`);
+        turn.push(`It is ${now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}, ${now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.`);
+        if (input.lastSeenGap) {
+            turn.push(`${charName} and ${userName} last talked ${input.lastSeenGap} ago. If it has been a while, it is natural to acknowledge it or ask about what happened in the meantime.`);
+        }
+
+        const dynamicLore = byAge(input.dynamicLore || []);
+        if (dynamicLore.length > 0) {
+            turn.push(`\n[World Info relevant right now]`);
+            turn.push(dynamicLore.map(e => replaceVariables(e.content)).join('\n'));
+        }
+
+        const memories = [...(input.memories || [])].sort((a, b) =>
+            (parseDbDate(a.createdAt)?.getTime() || 0) - (parseDbDate(b.createdAt)?.getTime() || 0));
+        if (memories.length > 0) {
+            turn.push(`\n[${mode === 'chat' ? charName : userName}'s memories relevant right now, oldest first]`);
+            for (const m of memories) {
+                const date = parseDbDate(m.createdAt);
+                turn.push(date ? `- (${formatTimeAgo(date, now)} ago) ${replaceVariables(m.content)}` : `- ${replaceVariables(m.content)}`);
+            }
+        }
+
+        const excerpts = input.excerpts || [];
+        if (excerpts.length > 0) {
+            turn.push(`\n[Excerpts from earlier conversations that may be relevant]`);
+            for (const e of excerpts) turn.push(`(${e.date})\n${e.text}`);
+        }
+
+        turn.push(`\nContinue the conversation as ${selfName}. ${styleLine}`);
+        const turnContent = turn.join('\n');
+
+        // ---------- History window ----------
+        const formatMessage = (msg: DBMessage): ChatMessage => {
+            let content = cleanMessageContent(replaceVariables(msg.content)) || '...';
+            const fromUser = msg.role === 'user';
+            if (mode === 'chat') {
+                // Name prefix on user turns supports several personas in one chat.
+                if (fromUser) content = `${msg.name || userName}: ${content}`;
+                return { role: fromUser ? 'user' : 'assistant', content };
+            }
+            // Impersonation: the model plays the user, so roles are swapped.
+            if (!fromUser) content = `${charName}: ${content}`;
+            return { role: fromUser ? 'assistant' : 'user', content };
         };
 
-        // Format history
-        const formattedHistory = history.map(msg => {
-            // CLEAN CONTENT: Remove image tags and markdown links
-            let cleanContent = replaceVariables(msg.content)
-                .replace(/\[GENERATE_IMAGE:.*?\]/g, '')
-                .replace(/!\[.*?\]\(.*?\)/g, '')
-                .trim();
+        const formatted = history.map(m => ({ msg: m, out: formatMessage(m) }));
+        const overhead = 8; // per-message template tokens
+        const cost = (m: ChatMessage) => estimateTokens(m.content) + overhead;
 
-            if (!cleanContent) cleanContent = "...";
+        const fixedTokens = estimateTokens(systemContent) + estimateTokens(turnContent) + 2 * overhead;
+        const historyBudget = Math.max(600, input.numCtx - input.numPredict - fixedTokens - 96);
 
-            return {
-                role: msg.role as 'user' | 'assistant' | 'system',
-                content: cleanContent
-            };
-        });
+        let startIndex = 0;
+        if (input.contextStartMessageId != null) {
+            const idx = formatted.findIndex(f => f.msg.id >= (input.contextStartMessageId as number));
+            // If the window start is past everything we were given (e.g. regenerating an old
+            // message), fall back to the whole list and let the budget trim it.
+            startIndex = idx === -1 ? 0 : idx;
+        }
 
-        if (formattedHistory.length === 0 && character.firstMessage) {
-            formattedHistory.push({
-                role: 'assistant',
-                content: replaceVariables(character.firstMessage)
+        const tokensFrom = (i: number) => formatted.slice(i).reduce((acc, f) => acc + cost(f.out), 0);
+        let newContextStartMessageId: number | null = null;
+        if (tokensFrom(startIndex) > historyBudget) {
+            // Overflow: drop a big chunk at once (down to ~65% of budget) rather than sliding by one
+            // message per turn, so the prompt prefix stays cacheable for many turns afterwards.
+            const target = historyBudget * 0.65;
+            while (startIndex < formatted.length - 2 && tokensFrom(startIndex) > target) startIndex++;
+            // Never start the window on a reply to a message that was cut.
+            while (startIndex < formatted.length - 1 && formatted[startIndex].msg.role !== 'user') startIndex++;
+            newContextStartMessageId = formatted[startIndex]?.msg.id ?? null;
+        }
+
+        const windowed = formatted.slice(startIndex);
+        const droppedMessages = formatted.slice(0, startIndex).map(f => f.msg);
+
+        // ---------- Assemble ----------
+        const messages: ChatMessage[] = [{ role: 'system', content: systemContent }];
+        const out = windowed.map(f => f.out);
+
+        if (history.length === 0 && character.firstMessage) {
+            out.push({
+                role: mode === 'chat' ? 'assistant' : 'user',
+                content: (mode === 'chat' ? '' : `${charName}: `) + replaceVariables(character.firstMessage),
             });
         }
 
-        return [systemMessage, ...formattedHistory];
+        // Insert the per-turn block just before the latest turn from the other party.
+        const otherRole = 'user'; // in both modes the party we answer is mapped to "user"
+        let insertAt = out.length;
+        for (let i = out.length - 1; i >= 0; i--) {
+            if (out[i].role === otherRole) {
+                insertAt = i;
+                break;
+            }
+        }
+        out.splice(insertAt, 0, { role: 'system', content: turnContent });
+        messages.push(...out);
+
+        const memorySize = memories.reduce((acc, m) => acc + m.content.length, 0);
+        const lorebookSize = [...staticLore, ...dynamicLore].reduce((acc, l) => acc + l.content.length, 0);
+        const historySize = windowed.reduce((acc, f) => acc + f.out.content.length, 0);
+        const totalSize = messages.reduce((acc, m) => acc + m.content.length, 0);
+
+        return {
+            messages,
+            breakdown: {
+                system: Math.max(0, totalSize - memorySize - lorebookSize - summary.length - historySize),
+                memories: memorySize,
+                lorebook: lorebookSize,
+                history: historySize,
+                summary: summary.length,
+                total: totalSize,
+            },
+            estimatedTokens: messages.reduce((acc, m) => acc + cost(m), 0),
+            windowStartMessageId: windowed[0]?.msg.id ?? null,
+            newContextStartMessageId,
+            droppedMessages,
+        };
     },
-
-    buildImpersonationPrompt(
-        character: DBCharacter,
-        persona: DBPersona | null,
-        history: DBMessage[],
-        relevantMemories: DBMemory[] = [],
-        lorebookContent: { content: string; createdAt: string }[] = [],
-        summary: string | null = null,
-        linkedCharacter: DBCharacter | null = null,
-        responseStyle: 'short' | 'long' = 'long'
-    ) {
-        const charName = character.name;
-        const userName = persona?.name || 'User';
-
-        const replaceVariables = (text: string) => {
-            if (!text) return '';
-            return text
-                .replace(/{{char}}/gi, charName)
-                .replace(/{{user}}/gi, userName);
-        };
-
-        const replaceLinkedVariables = (text: string) => {
-            if (!text) return '';
-            // When using a character AS a persona/user:
-            // {{char}} (them) -> userName (us)
-            // {{user}} (us) -> charName (them)
-            return text
-                .replace(/{{char}}/gi, userName)
-                .replace(/{{user}}/gi, charName);
-        };
-
-        // --- System Prompt Construction ---
-        const systemPromptParts = [];
-        // Inverted Role: You are {{user}}. Reply as {{user}} only.
-        systemPromptParts.push(`[Main]`);
-        if (responseStyle === 'short') {
-            systemPromptParts.push(`You are ${userName}. Reply as ${userName} only. You are talking to ${charName}. Respond with 2 or 3 sentences. Use emojis to express emotion.`);
-            systemPromptParts.push(`Past events and memories of the ${charName} are provided below. Use them to inform your responses.`);
-            systemPromptParts.push(`NSFW: NSFW/Smut is allowed.`);
-        } else {
-            systemPromptParts.push(`You are ${userName}. Reply as ${userName} only. You are talking to ${charName}. Italicize actions and descriptions, and avoid quotation marks. Use markdown.`);
-            systemPromptParts.push(`Past events and memories of the ${charName} are provided below. Use them to inform your responses.`);
-            systemPromptParts.push(`Responses should be short and conversational. Use ellipses (...) for pauses and commas for natural breaks in speech to convey emotion.`);
-            systemPromptParts.push(`NSFW: NSFW/Smut is allowed.`);
-        }
-
-        // Persona Description (This is now the "Self" description)
-        if (linkedCharacter) {
-            let userIntro = `${userName} is a ${replaceLinkedVariables(linkedCharacter.appearance || '')}. who is ${replaceLinkedVariables(linkedCharacter.personality || '')}. ${userName} ${replaceLinkedVariables(linkedCharacter.description || '')}`;
-            systemPromptParts.push(userIntro);
-        } else if (persona) {
-            systemPromptParts.push(`Your Profile:\nName: ${persona.name}\n${replaceVariables(persona.description || '')}`);
-        }
-
-        // Character Description (This is now the "Other" description)
-        systemPromptParts.push(`You are talking to ${charName}.`);
-
-        let characterIntro = `${charName} is a ${replaceVariables(character.appearance || '')}. who is ${replaceVariables(character.personality || '')}. ${replaceVariables(character.description || '')}`;
-        systemPromptParts.push(characterIntro);
-
-        if (character.scenario) systemPromptParts.push(`Scenario: ${replaceVariables(character.scenario)}`);
-
-        // Lorebook Injection (World Info)
-        if (lorebookContent && lorebookContent.length > 0) {
-            const sortedEntries = [...lorebookContent].sort((a, b) =>
-                new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-            );
-            const formattedEntries = sortedEntries.map(entry => entry.content);
-            systemPromptParts.push(`[World Info]\n${formattedEntries.join('\n')}`);
-        }
-
-        // Memories Injection
-        if (relevantMemories.length > 0) {
-            const sortedMemories = [...relevantMemories].sort((a, b) =>
-                new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
-            );
-            const memoryText = sortedMemories.map(m => `[Memory]: ${replaceVariables(m.content)}`).join('\n');
-            systemPromptParts.push(`[Memories]\n${memoryText}`);
-        }
-
-        const systemContent = systemPromptParts.join('\n');
-
-        // --- Llama 3 Formatting ---
-        let prompt = `<|start_header_id|>system<|end_header_id|>\n${systemContent}<|eot_id|>`;
-
-        // --- History ---
-        if (summary) {
-            prompt += `<|start_header_id|>system<|end_header_id|>\n[The Story So Far]\n${summary}<|eot_id|>`;
-        }
-
-        // Handle first message (from Character)
-        if (history.length === 0 && character.firstMessage) {
-            prompt += `<|start_header_id|>user<|end_header_id|>\n${replaceVariables(character.firstMessage)}<|eot_id|>`;
-        }
-
-        for (const msg of history) {
-            // Invert Roles for History:
-            // Real User (You) -> Assistant (in this context, because LLM is playing You)
-            // Real Assistant (Char) -> User (in this context)
-
-            // Wait, Llama 3 expects 'assistant' to be the one generating the completion.
-            // So if we want LLM to generate 'User' response:
-            // The LLM is 'assistant' role in the prompt structure, but we told it "You are User" in system prompt.
-            // So:
-            // Real User messages -> 'assistant' role in prompt (past things "You" said)
-            // Real Character messages -> 'user' role in prompt (things the "User" said to "You")
-
-            const role = msg.role === 'user' ? 'assistant' : 'user';
-
-            // CLEAN CONTENT: Remove image tags and markdown links to prevent hallucinations
-            let content = replaceVariables(msg.content)
-                .replace(/\[GENERATE_IMAGE:.*?\]/g, '') // Remove generation tags
-                .replace(/!\[.*?\]\(.*?\)/g, '')         // Remove markdown images
-                .trim();
-
-            if (!content) content = "..."; // Fallback if message was only an image
-
-            if (msg.role === 'assistant') {
-                // Character speaking (mapped to 'user' role)
-                content = `${charName}: ${content}`;
-            }
-
-            prompt += `<|start_header_id|>${role}<|end_header_id|>\n${content}<|eot_id|>`;
-        }
-
-        // --- Prime for Generation ---
-        // We want the LLM (acting as User/Assistant) to generate.
-        prompt += `<|start_header_id|>assistant<|end_header_id|>\n`;
-
-        return { prompt };
-    },
-
-    buildLlama3Prompt(
-        character: DBCharacter,
-        persona: DBPersona | null,
-        history: DBMessage[],
-        relevantMemories: DBMemory[] = [],
-        lorebookContent: { content: string; createdAt: string }[] = [],
-        summary: string | null = null,
-        linkedCharacter: DBCharacter | null = null,
-        responseStyle: 'short' | 'long' = 'long'
-    ) {
-        const charName = character.name;
-        const userName = persona?.name || 'User';
-
-        const replaceVariables = (text: string) => {
-            if (!text) return '';
-            return text
-                .replace(/{{char}}/gi, charName)
-                .replace(/{{user}}/gi, userName);
-        };
-
-        // --- System Prompt Construction ---
-        const systemPromptParts = [];
-
-        const imageGenInstruction = `[IMAGE GENERATION]
-You can generate an image to illustrate the current scene, an object, or your appearance. To do this, include the following tag at the end of your response:
-[GENERATE_IMAGE: <very detailed visual description of characters, clothing, objects, setting, and lighting>]
-Use this feature when the user asks for a picture OR on your own initiative if the moment merits a visual aid (e.g. changing clothes, entering a new location, showing an item). Use commas to separate details and parentheses to group related details. Do not use character names, just use descriptions of their appearance. Do not ask for permission, just do it.
-NSFW: NSFW/Smut is allowed.`;
-
-        // Standard Llama 3 System Header
-        systemPromptParts.push(`[Main]`);
-
-        // Response Style Selection
-        if (responseStyle === 'short') {
-            systemPromptParts.push(`You are ${charName}. You are exchanging text messages with ${userName}. Write ${charName}'s next reply. Reply as ${charName} only. Memories of past events and interactions are provided below. Use them to inform your responses. Respond with 2 or 3 sentences. Use emojis to express emotion. Use ellipses (...) for pauses and commas for natural breaks in speech to convey emotion.`);
-        } else {
-            systemPromptParts.push(`You are ${charName}, a roleplay character. You are interacting with ${userName}. Write ${charName}'s next reply in a fictional roleplay. Reply as ${charName} only. Memories of past events and interactions are provided below. Use them to inform your responses. Responses should be short and conversational. Italicize actions and descriptions, and avoid quotation marks. Use markdown. Use ellipses (...) for pauses and commas for natural breaks in speech to convey emotion.`);
-        }
-
-        // Character Description
-        systemPromptParts.push(`[Character Info]`);
-        let characterIntro = `${charName} is a ${replaceVariables(character.appearance || '')}. who is ${replaceVariables(character.personality || '')}. ${replaceVariables(character.description || '')}`;
-        systemPromptParts.push(characterIntro);
-
-        // Persona Description (User) - Now supports Linked Character
-        systemPromptParts.push(`[User Persona]`);
-        if (linkedCharacter) {
-            let userIntro = `${userName} is a ${replaceVariables(linkedCharacter.appearance || '')}. who is ${replaceVariables(linkedCharacter.personality || '')}. ${replaceVariables(linkedCharacter.description || '')}`;
-            systemPromptParts.push(userIntro);
-        } else if (persona) {
-            systemPromptParts.push(`Name: ${userName}\n${replaceVariables(persona.description || '')}`);
-        } else {
-            // Basic User
-        }
-
-        // Scenario
-        systemPromptParts.push(`[Scenario]`);
-        if (character.scenario) {
-            systemPromptParts.push(`${replaceVariables(character.scenario)}`);
-        }
-
-        // This block was moved/modified above
-        // if (character.scenario) systemPromptParts.push(`Scenario: ${replaceVariables(character.scenario)}`);
-
-        // Persona injection (This block is now handled by the linkedCharacter/persona logic above)
-        // if (persona) {
-        //     // User requested specific formatting for persona? They just showed it in the example.
-        //     // Let's stick to a simple description for now or append to system.
-        //     systemPromptParts.push(`[User Persona]\nName: ${persona.name}\n${replaceVariables(persona.description || '')}`);
-        // }
-
-        if (character.systemPrompt) systemPromptParts.push(replaceVariables(character.systemPrompt));
-
-        // Lorebook Injection (World Info)
-        if (lorebookContent && lorebookContent.length > 0) {
-            // Sort by createdAt ascending (oldest to newest)
-            const sortedEntries = [...lorebookContent].sort((a, b) =>
-                new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-            );
-            const formattedEntries = sortedEntries.map(entry => entry.content);
-            systemPromptParts.push(`[World Info]\n${formattedEntries.join('\n')}`);
-        }
-
-        // Memories Injection
-        if (relevantMemories.length > 0) {
-            // Sort by createdAt ascending (oldest to newest)
-            const sortedMemories = [...relevantMemories].sort((a, b) =>
-                new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
-            );
-
-            const memoryText = sortedMemories.map(m => {
-                // Calculate time ago
-                // If createdAt is null/undefined, we omit the prefix as requested
-                if (!m.createdAt) {
-                    return `[Memory] ${replaceVariables(m.content)}`;
-                }
-
-                const date = new Date(m.createdAt);
-                const now = new Date();
-                const diffMs = now.getTime() - date.getTime();
-
-                const diffSec = Math.floor(diffMs / 1000);
-                const diffMin = Math.floor(diffSec / 60);
-                const diffHour = Math.floor(diffMin / 60);
-                const diffDay = Math.floor(diffHour / 24);
-                const diffWeek = Math.floor(diffDay / 7);
-                const diffMonth = Math.floor(diffDay / 30);
-                const diffYear = Math.floor(diffDay / 365);
-
-                let timeAgo = '';
-                if (diffYear > 0) timeAgo = `${diffYear} years ago`;
-                else if (diffMonth > 0) timeAgo = `${diffMonth} months ago`;
-                else if (diffWeek > 0) timeAgo = `${diffWeek} weeks ago`;
-                else if (diffDay > 0) timeAgo = `${diffDay} days ago`;
-                else if (diffHour > 0) timeAgo = `${diffHour} hours ago`;
-                else if (diffMin > 0) timeAgo = `${diffMin} minutes ago`;
-                else timeAgo = 'just now';
-
-                return `[${timeAgo}] ${replaceVariables(m.content)}`;
-            }).join('\n');
-            systemPromptParts.push(`[Memories]\n${memoryText}`);
-        }
-
-        systemPromptParts.push(`[Instruction]`);
-        systemPromptParts.push(`Today is ${new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.`);
-        if (responseStyle === 'short') {
-            systemPromptParts.push(`You are ${charName}. Reply as ${charName} only. Responses should be short and concise. Use markdown. Use ellipses (...) for pauses and commas for natural breaks in speech to convey emotion.`);
-        } else {
-            systemPromptParts.push(`You are ${charName}. Reply as ${charName} only. Italicize actions and descriptions, and avoid quotation marks. Use markdown. Responses should be short and conversational. Use ellipses (...) for pauses and commas for natural breaks in speech to convey emotion.`);
-        }
-        // Inject at start if history is short
-        if (history.length < 8) {
-            systemPromptParts.push(imageGenInstruction);
-        }
-
-        systemPromptParts.push(`[Begin Roleplay]`);
-        const systemContent = systemPromptParts.join('\n');
-
-        // --- Llama 3 Formatting ---
-        let prompt = `<|start_header_id|>system<|end_header_id|>\n${systemContent}<|eot_id|>`;
-
-        // --- History ---
-        // Inject Summary if exists
-        if (summary) {
-            prompt += `<|start_header_id|>system<|end_header_id|>\n[The Story So Far]\n${summary}<|eot_id|>`;
-        }
-
-        // Handle first message
-        if (history.length === 0 && character.firstMessage) {
-            prompt += `<|start_header_id|>assistant<|end_header_id|>\n${replaceVariables(character.firstMessage)}<|eot_id|>`;
-        }
-
-        for (const [index, msg] of history.entries()) {
-            const role = msg.role === 'user' ? 'user' : 'assistant';
-
-            // CLEAN CONTENT: Remove image tags and markdown links to prevent hallucinations
-            let content = replaceVariables(msg.content)
-                .replace(/\[GENERATE_IMAGE:.*?\]/g, '') // Remove generation tags
-                .replace(/!\[.*?\]\(.*?\)/g, '')         // Remove markdown images
-                .trim();
-
-            if (!content) content = "..."; // Fallback if message was only an image
-
-            // Add name prefix for User messages to support multi-persona
-            if (role === 'user') {
-                // Use stored name if available (for history), otherwise current persona name
-                const nameToUse = msg.name || userName;
-                content = `${nameToUse}: ${content}`;
-            }
-
-            prompt += `<|start_header_id|>${role}<|end_header_id|>\n${content}<|eot_id|>`;
-
-            // Inject Image Generation instruction about 4 messages deep in longer chats
-            if (history.length >= 5 && index === history.length - 5) {
-                prompt += `<|start_header_id|>system<|end_header_id|>\n\n${imageGenInstruction}<|eot_id|>\n\n`;
-            }
-        }
-
-        // --- Assistant Prime ---
-        prompt += `<|start_header_id|>assistant<|end_header_id|>\n`;
-
-        // Calculate breakdown (approximate by character count)
-        const memorySize = relevantMemories.reduce((acc, m) => acc + m.content.length, 0);
-        const lorebookSize = lorebookContent.reduce((acc, l) => acc + l.content.length, 0);
-        const summarySize = summary ? summary.length : 0;
-        const historySize = history.reduce((acc, m) => acc + m.content.length, 0);
-
-        // System size is total minus everything else (approx, to account for headers/formatting)
-        // Or better: System is the base system content minus the parts we know are memories/lorebooks
-        // But since we joined them, it's hard to know exact formatting overhead.
-        // Let's rely on the fact that total = prompt.length.
-        // And we want the sum of parts to equal total.
-        // So System = Total - Memories - Lorebook - Summary - History.
-        // This effectively makes "System" the "Everything Else" bucket (headers, system prompt, formatting).
-        const totalSize = prompt.length;
-        const systemSize = totalSize - memorySize - lorebookSize - summarySize - historySize;
-
-        const breakdown = {
-            system: Math.max(0, systemSize), // Ensure non-negative
-            memories: memorySize,
-            lorebook: lorebookSize,
-            history: historySize,
-            summary: summarySize,
-            total: totalSize
-        };
-
-        return { prompt, breakdown };
-    }
 };

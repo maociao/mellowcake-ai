@@ -56,16 +56,21 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
   - `lorebooks`, `lorebook_entries` (World Info)
   - `memories` (Legacy/Staging for Hindsight)
 
-### 6. Memory System Architecture
-- **Engine**: Hindsight (Vector + Graph hybrid).
-- **Reprocessing**:
-  - The `reprocess` command in `scripts/manage-memories.ts` allows retroactively generating memories from old chat sessions.
-  - **Timestamps**: Uses the original `created_at` timestamp from chat messages to ensure historical accuracy in the memory graph.
-  - **Context**: Analyses a window of the last 8 messages (triggering every 3 user messages) to capture full context.
-  - **Sanitization**: Automatically strips `[GENERATE_IMAGE:...]` tags and markdown images to prevent visual hallucination injection into the text memory.
-- **Import/Export**:
-  - Validates JSON structure (Array of documents).
-  - Handles large backups with safety confirmations and busy states in the UI.
+### 6. Memory & Context Architecture
+- **Prompt assembly** lives in `src/lib/context-manager.ts` (`buildChatMessages`) and is orchestrated by `src/services/chat-pipeline.ts`. Routes under `src/app/api/chat/` are thin wrappers.
+  - Prompts are sent to Ollama's `/api/chat` as messages so the model's own template applies. Never hand-build model-specific tokens.
+  - `num_ctx` (`OLLAMA_NUM_CTX`) is sent on **every** request. Without it Ollama silently truncates the prompt to its small default.
+  - Layout: stable system prompt (character, persona, always-on lore, relationship profile, diary, summary) → history window → a per-turn system block (date/time, recalled memories, triggered lore, past excerpts) just before the latest message. Keeping the volatile part late lets Ollama reuse its prompt cache.
+- **Messages are never deleted to save context.** `chat_sessions.context_start_message_id` marks where the verbatim window starts; messages before it are folded into the rolling `summary` (`summarized_up_to_message_id`).
+- **Layers**:
+  - Relationship profile (`relationship_profiles`, `profile-service.ts`): always in context, rewritten by the utility model every 3 user turns, user-editable.
+  - Diary (`diary_entries`, `diary-service.ts`): one entry per finished conversation sitting (quiet for 3h), last 3 in context.
+  - Hindsight (`memory-service.ts`): `retainTranscript` sends each slice of conversation exactly once (`last_retained_message_id`); `recallForContext` injects only the top few results.
+  - Past excerpts (`excerpt-service.ts`): SQLite FTS5 over `chat_messages`.
+- **Streaming**: chat endpoints return NDJSON (`token` / `done` / `error` events); pass `stream: false` for a plain JSON response. Client helper: `src/lib/stream-client.ts`.
+- **Schema changes**: edit `src/lib/db/schema.ts` AND add an idempotent step to `ensureSchema()` in `src/lib/db/index.ts` (additive only).
+- **Reprocessing**: `scripts/manage-memories.ts reprocess` regenerates Hindsight memories from stored chat sessions using original timestamps.
+- **Backups**: `scripts/backup.sh` includes a `pg_dump` of the Hindsight database (`hindsight.pgdump`).
 
 
 ### 3. Coding Standards
