@@ -22,6 +22,11 @@ HINDSIGHT_HOME="${HINDSIGHT_HOME:-/home/mellowcake/.local/share/mellowcake-trial
 # Plain instruct models extract facts more reliably than roleplay finetunes.
 HINDSIGHT_MODEL="${HINDSIGHT_MODEL:-llama3.1:8b}"
 OLLAMA_BASE="${OLLAMA_BASE:-http://localhost:11434/v1}"
+# Observation consolidation runs in the background after every retain. Its prompts (~5k tokens)
+# exceed Ollama's default 4096-token context for OpenAI-style requests, so a small local model
+# runs away until the request times out, retries for the better part of an hour and keeps evicting
+# the chat model from VRAM. Mellowcake keeps its own relationship profile instead, so it is off.
+ENABLE_OBSERVATIONS="${ENABLE_OBSERVATIONS:-false}"
 # Own embedded Postgres instance, separate from the 0.2.1 one (which listens on 5432).
 DATABASE_URL="${DATABASE_URL:-pg0://mellowcake-hindsight:5433}"
 
@@ -63,6 +68,7 @@ Environment=HINDSIGHT_API_LLM_PROVIDER=ollama
 Environment=HINDSIGHT_API_LLM_API_KEY=ollama
 Environment=HINDSIGHT_API_LLM_MODEL=${HINDSIGHT_MODEL}
 Environment=HINDSIGHT_API_LLM_BASE_URL=${OLLAMA_BASE}
+Environment=HINDSIGHT_API_ENABLE_OBSERVATIONS=${ENABLE_OBSERVATIONS}
 ExecStart=
 ExecStart=${HINDSIGHT_HOME}/venv/bin/hindsight-api --host 0.0.0.0 --port 8888
 EOF

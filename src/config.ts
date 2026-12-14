@@ -13,6 +13,9 @@ export const CONFIG = {
     OLLAMA_UTILITY_MODEL: process.env.OLLAMA_UTILITY_MODEL || CHAT_MODEL,
     // Context window actually requested from Ollama. Without this Ollama silently truncates at its default.
     OLLAMA_NUM_CTX: int(process.env.OLLAMA_NUM_CTX, 12288),
+    // Memory capture, profile and diary updates wait until no chat request has arrived for this
+    // many seconds, so the helper model never evicts the chat model mid-conversation. 0 = run at once.
+    MAINTENANCE_IDLE_SECONDS: Math.max(0, parseInt(process.env.MAINTENANCE_IDLE_SECONDS || '120', 10) || 0),
     OLLAMA_KEEP_ALIVE: process.env.OLLAMA_KEEP_ALIVE || '30m',
     COMFY_URL: process.env.COMFY_URL || 'http://127.0.0.1:8188',
     // Unload ComfyUI's models from VRAM after each generation so the chat model keeps the GPU.

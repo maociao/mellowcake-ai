@@ -1,5 +1,5 @@
 import { chatService } from './chat-service';
-import { getContextLimit } from './llm-service';
+import { getContextLimit, warmModel } from './llm-service';
 import { characterService } from './character-service';
 import { memoryService } from './memory-service';
 import { lorebookService } from './lorebook-service';
@@ -133,6 +133,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         ? excerptService.search(character.id, focus.content, session.id, session.contextStartMessageId ?? history[0]?.id ?? null)
         : [];
 
+    noteChatActivity();
     const numCtx = await getContextLimit(input.model);
 
     logger?.startTimer('context_construction');
@@ -204,100 +205,177 @@ export function finalizeResponse(raw: string, speakerName: string, trimLength?: 
     return text;
 }
 
-const maintenanceRunning = new Set<number>();
-
-/**
- * Background work after a reply has been saved. Nothing here deletes messages:
- *  - persist the prompt window start when history overflowed, and fold the messages that
- *    left the window into the rolling summary
- *  - every few user turns, send the not-yet-retained slice of conversation to Hindsight
- *    and update the relationship profile from the same slice
- *  - periodic reflection, diary catch-up
- */
-export function runMaintenance(args: {
+type MaintenanceArgs = {
     sessionId: number;
     character: Character;
     persona: Persona | null;
     built: BuildContextResult;
-}) {
-    const { sessionId, character, persona, built } = args;
-    if (maintenanceRunning.has(sessionId)) return;
-    maintenanceRunning.add(sessionId);
+};
+type PendingMaintenance = { args: MaintenanceArgs; reflectionDue: boolean; timer: ReturnType<typeof setTimeout> | null };
+
+// Survive hot reloads / multiple route bundles: one scheduler per process.
+const maintenanceState: {
+    pending: Map<number, PendingMaintenance>;
+    running: Set<number>;
+    lastActivity: number;
+} = ((globalThis as Record<string, unknown>).__mellowcakeMaintenance ??= { pending: new Map(), running: new Set(), lastActivity: 0 }) as never;
+
+/** Call whenever a chat request arrives; background work waits for the chat to go quiet. */
+export function noteChatActivity() {
+    maintenanceState.lastActivity = Date.now();
+}
+
+/**
+ * Background work after a reply has been saved. Nothing here deletes messages.
+ *
+ * Done at once (cheap, and the next prompt depends on it):
+ *  - persist the prompt window start when history overflowed, and fold the messages that
+ *    left the window into the rolling summary
+ *
+ * Deferred until no chat request has arrived for MAINTENANCE_IDLE_SECONDS, because these use the
+ * utility model and Hindsight, which evict the chat model from VRAM on a single GPU:
+ *  - send the not-yet-retained slice of conversation to Hindsight and update the relationship profile
+ *  - periodic reflection, diary catch-up
+ * Afterwards the chat model is loaded again so the next message does not wait for it.
+ * Progress is tracked by markers in the database, so work lost to a restart is picked up later.
+ */
+export function runMaintenance(args: MaintenanceArgs) {
+    const { sessionId, built } = args;
+    noteChatActivity();
 
     (async () => {
-        try {
-            const userName = persona?.name || 'User';
-            let session = await chatService.getSessionById(sessionId);
-            if (!session) return;
-            const all = await chatService.getMessages(sessionId);
+        const session = await chatService.getSessionById(sessionId);
+        if (!session) return;
+        const all = await chatService.getMessages(sessionId);
+        const turnCount = session.userTurnCount || 0;
+        const reflectionDue = turnCount > 0 && turnCount % 13 === 0 && all[all.length - 1]?.role === 'assistant';
 
-            // --- 1. Prompt window + rolling summary ---
-            if (built.newContextStartMessageId != null && built.newContextStartMessageId !== session.contextStartMessageId) {
-                await chatService.updateSessionMarkers(sessionId, { contextStartMessageId: built.newContextStartMessageId });
-                Logger.info(`[Chat Pipeline] Session ${sessionId}: prompt window now starts at message ${built.newContextStartMessageId}`);
-            }
-            const windowStart = built.newContextStartMessageId ?? session.contextStartMessageId;
-            if (windowStart != null) {
-                let summary = session.summary;
-                let covered = session.summarizedUpToMessageId || 0;
-                let pending = all.filter(m => m.id > covered && m.id < windowStart);
-                while (pending.length > 0) {
-                    const chunk: Message[] = [];
-                    let size = 0;
-                    for (const m of pending) {
-                        if (chunk.length > 0 && size + m.content.length > SUMMARY_CHUNK_CHARS) break;
-                        chunk.push(m);
-                        size += m.content.length;
-                    }
-                    const updated = await chatService.updateRollingSummary(summary, chunk);
-                    covered = chunk[chunk.length - 1].id;
-                    if (updated) summary = updated;
-                    await chatService.updateSessionMarkers(sessionId, { summarizedUpToMessageId: covered, ...(updated ? { summary: updated } : {}) });
-                    pending = pending.slice(chunk.length);
-                }
-            }
+        const existing = maintenanceState.pending.get(sessionId);
+        if (existing?.timer) clearTimeout(existing.timer);
+        const entry: PendingMaintenance = { args, reflectionDue: reflectionDue || !!existing?.reflectionDue, timer: null };
+        maintenanceState.pending.set(sessionId, entry);
 
-            // --- 2. Long-term memory + relationship profile ---
-            // The newest assistant message is left for the next cycle: it may still be swiped or regenerated.
-            const lastId = all[all.length - 1]?.id || 0;
-            let retainedUpTo = session.lastRetainedMessageId;
-            if (retainedUpTo == null) {
-                // First run for this session: start counting from this turn. Anything older was
-                // handled (or not) by the previous memory cycle; re-sending it would duplicate facts.
-                retainedUpTo = all.length >= 3 ? all[all.length - 3].id : 0;
-                await chatService.updateSessionMarkers(sessionId, { lastRetainedMessageId: retainedUpTo });
-            }
-            const slice = all.filter(m => m.id > (retainedUpTo as number) && !(m.id === lastId && m.role === 'assistant'));
-            const userTurns = slice.filter(m => m.role === 'user').length;
-            if (userTurns >= RETAIN_EVERY_USER_TURNS) {
-                Logger.debug(`[Chat Pipeline] Retaining ${slice.length} messages for ${character.name}`);
-                const ok = await memoryService.retainTranscript(character.id, sessionId, slice, userName, character.name);
-                if (persona?.characterId && persona.characterId !== character.id) {
-                    await memoryService.retainTranscript(persona.characterId, sessionId, slice, userName, character.name);
-                }
-                await profileService.updateFromTranscript(character.id, persona?.id, character.name, userName, slice);
-                // If Hindsight was unreachable keep the slice for a retry, but never let it grow without bound.
-                if (ok || slice.length > 40) {
-                    await chatService.updateSessionMarkers(sessionId, { lastRetainedMessageId: slice[slice.length - 1].id });
-                }
-            }
+        const summarized = await updateWindowAndSummary(sessionId, built);
+        if (summarized && CONFIG.OLLAMA_UTILITY_MODEL !== CONFIG.OLLAMA_CHAT_MODEL) await warmModel(CONFIG.OLLAMA_CHAT_MODEL);
 
-            // --- 3. Periodic reflection into the lorebook ---
-            session = await chatService.getSessionById(sessionId);
-            const turnCount = session?.userTurnCount || 0;
-            if (turnCount > 0 && turnCount % 13 === 0 && all[all.length - 1]?.role === 'assistant') {
-                Logger.info(`[Chat Pipeline] Triggering periodic reflection (turn ${turnCount})`);
-                await chatService.generateSessionReflection(sessionId);
-            }
+        // A newer reply may have replaced this entry while the summary was running.
+        if (maintenanceState.pending.get(sessionId) === entry) armMaintenanceTimer(sessionId, entry);
+    })().catch(err => Logger.error('[Chat Pipeline] Scheduling maintenance failed:', err));
+}
 
-            // --- 4. Diary entries for finished sittings ---
-            await diaryService.catchUp(character.id);
-        } catch (err) {
-            Logger.error('[Chat Pipeline] Background maintenance failed:', err);
-        } finally {
-            maintenanceRunning.delete(sessionId);
+function armMaintenanceTimer(sessionId: number, entry: PendingMaintenance) {
+    const idleMs = CONFIG.MAINTENANCE_IDLE_SECONDS * 1000;
+    const wait = Math.max(0, maintenanceState.lastActivity + idleMs - Date.now());
+    entry.timer = setTimeout(() => {
+        // Someone chatted in the meantime (possibly in another session): keep waiting.
+        if (idleMs > 0 && Date.now() - maintenanceState.lastActivity < idleMs) return armMaintenanceTimer(sessionId, entry);
+        if (maintenanceState.running.has(sessionId)) return armMaintenanceTimer(sessionId, entry);
+        if (maintenanceState.pending.get(sessionId) !== entry) return;
+        maintenanceState.pending.delete(sessionId);
+        void runDeferredMaintenance(entry);
+    }, idleMs > 0 ? Math.max(wait, 1000) : 0);
+    entry.timer.unref?.();
+}
+
+/** Returns true when the utility model was used. */
+async function updateWindowAndSummary(sessionId: number, built: BuildContextResult): Promise<boolean> {
+    let usedModel = false;
+    try {
+        const session = await chatService.getSessionById(sessionId);
+        if (!session) return false;
+        if (built.newContextStartMessageId != null && built.newContextStartMessageId !== session.contextStartMessageId) {
+            await chatService.updateSessionMarkers(sessionId, { contextStartMessageId: built.newContextStartMessageId });
+            Logger.info(`[Chat Pipeline] Session ${sessionId}: prompt window now starts at message ${built.newContextStartMessageId}`);
         }
-    })();
+        const windowStart = built.newContextStartMessageId ?? session.contextStartMessageId;
+        if (windowStart == null) return false;
+        const all = await chatService.getMessages(sessionId);
+        let summary = session.summary;
+        let covered = session.summarizedUpToMessageId || 0;
+        let pending = all.filter(m => m.id > covered && m.id < windowStart);
+        while (pending.length > 0) {
+            const chunk: Message[] = [];
+            let size = 0;
+            for (const m of pending) {
+                if (chunk.length > 0 && size + m.content.length > SUMMARY_CHUNK_CHARS) break;
+                chunk.push(m);
+                size += m.content.length;
+            }
+            usedModel = true;
+            const updated = await chatService.updateRollingSummary(summary, chunk);
+            covered = chunk[chunk.length - 1].id;
+            if (updated) summary = updated;
+            await chatService.updateSessionMarkers(sessionId, { summarizedUpToMessageId: covered, ...(updated ? { summary: updated } : {}) });
+            pending = pending.slice(chunk.length);
+        }
+    } catch (err) {
+        Logger.error('[Chat Pipeline] Rolling summary failed:', err);
+    }
+    return usedModel;
+}
+
+async function runDeferredMaintenance(entry: PendingMaintenance) {
+    const { sessionId, character, persona } = entry.args;
+    maintenanceState.running.add(sessionId);
+    try {
+        const userName = persona?.name || 'User';
+        const session = await chatService.getSessionById(sessionId);
+        if (!session) return;
+        const all = await chatService.getMessages(sessionId);
+
+        // --- Long-term memory + relationship profile ---
+        // The newest assistant message is left for the next cycle: it may still be swiped or regenerated.
+        const lastId = all[all.length - 1]?.id || 0;
+        let retainedUpTo = session.lastRetainedMessageId;
+        if (retainedUpTo == null) {
+            // First run for this session: start counting from this turn. Anything older was
+            // handled (or not) by the previous memory cycle; re-sending it would duplicate facts.
+            retainedUpTo = all.length >= 3 ? all[all.length - 3].id : 0;
+            await chatService.updateSessionMarkers(sessionId, { lastRetainedMessageId: retainedUpTo });
+        }
+        const slice = all.filter(m => m.id > (retainedUpTo as number) && !(m.id === lastId && m.role === 'assistant'));
+        const userTurns = slice.filter(m => m.role === 'user').length;
+        if (userTurns >= RETAIN_EVERY_USER_TURNS) {
+            Logger.debug(`[Chat Pipeline] Retaining ${slice.length} messages for ${character.name}`);
+            const ok = await memoryService.retainTranscript(character.id, sessionId, slice, userName, character.name);
+            if (persona?.characterId && persona.characterId !== character.id) {
+                await memoryService.retainTranscript(persona.characterId, sessionId, slice, userName, character.name);
+            }
+            await profileService.updateFromTranscript(character.id, persona?.id, character.name, userName, slice);
+            // If Hindsight was unreachable keep the slice for a retry, but never let it grow without bound.
+            if (ok || slice.length > 40) {
+                await chatService.updateSessionMarkers(sessionId, { lastRetainedMessageId: slice[slice.length - 1].id });
+            }
+        }
+
+        // --- Periodic reflection into the lorebook ---
+        if (entry.reflectionDue) {
+            Logger.info(`[Chat Pipeline] Running periodic reflection for session ${sessionId}`);
+            await chatService.generateSessionReflection(sessionId);
+        }
+
+        // --- Diary entries for finished sittings ---
+        await diaryService.catchUp(character.id);
+    } catch (err) {
+        Logger.error('[Chat Pipeline] Background maintenance failed:', err);
+    } finally {
+        maintenanceState.running.delete(sessionId);
+        rewarmChatModel();
+    }
+}
+
+/**
+ * Puts the chat model back in VRAM once background work is done. Hindsight keeps consolidating
+ * for a while after a retain and can evict it again, so check once more a little later.
+ */
+function rewarmChatModel() {
+    if (CONFIG.MAINTENANCE_IDLE_SECONDS === 0) return;
+    const attempt = () => {
+        if (maintenanceState.running.size > 0) return;
+        void warmModel(CONFIG.OLLAMA_CHAT_MODEL);
+    };
+    attempt();
+    setTimeout(attempt, 90_000).unref?.();
 }
 
 /**

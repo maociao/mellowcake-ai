@@ -53,6 +53,41 @@ export async function getContextLimit(model: string): Promise<number> {
     return limit;
 }
 
+/** True when Ollama currently has this model in memory. */
+export async function isModelLoaded(model: string): Promise<boolean> {
+    try {
+        const response = await fetch(`${CONFIG.OLLAMA_URL}/api/ps`);
+        if (!response.ok) return false;
+        const models: { name?: string; model?: string }[] = (await response.json())?.models || [];
+        const bare = model.replace(/:latest$/, '');
+        return models.some(m => [m.name, m.model].some(n => n && n.replace(/:latest$/, '') === bare));
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Loads a model into memory without generating anything, using the same context size the chat
+ * requests use (a different num_ctx would make Ollama reload it on the next message).
+ */
+export async function warmModel(model: string): Promise<void> {
+    try {
+        if (await isModelLoaded(model)) return;
+        const num_ctx = await getContextLimit(model);
+        const started = Date.now();
+        const response = await fetch(`${CONFIG.OLLAMA_URL}/api/generate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model, prompt: '', keep_alive: CONFIG.OLLAMA_KEEP_ALIVE, options: { num_ctx } }),
+        });
+        await response.text();
+        if (response.ok) Logger.info(`[LLM] Reloaded ${model} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+        else Logger.warn(`[LLM] Could not reload ${model}: HTTP ${response.status}`);
+    } catch (error) {
+        Logger.warn(`[LLM] Could not reload ${model}`, error);
+    }
+}
+
 // Ollama applies its own (small) default context unless num_ctx is sent on every request.
 function buildOptions(params: LLMParams) {
     const options: Record<string, unknown> = {
