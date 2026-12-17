@@ -143,7 +143,26 @@ Initialize the SQLite database using Drizzle Kit:
 npx drizzle-kit push
 ```
 
-### 6. TTS Service Setup
+Later schema additions are applied automatically at startup (see `ensureSchema` in `src/lib/db/index.ts`), so upgrading an existing install only needs a rebuild and restart.
+
+### 6. ComfyUI Service Setup (Optional)
+
+The application includes an embedded ComfyUI service for convenience. This is **optional**. If you already have ComfyUI installed, you can skip this step, but you must manually install the required custom nodes (see `comfyui_service/custom_nodes.json`) and models.
+
+To set up the embedded service:
+
+```bash
+cd comfyui_service
+./setup.sh
+```
+
+**Optional:** You can download recommended models using the helper script:
+
+```bash
+python download_models.py
+```
+
+### 7. TTS Service Setup
 
 The TTS service runs as a separate Python application using F5-TTS.
 

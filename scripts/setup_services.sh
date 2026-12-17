@@ -30,8 +30,12 @@ echo "Detected Node: $NODE_EXEC"
 echo "Detected NPM: $NPM_EXEC"
 
 # Default ComfyUI path
-# Use env var if present, otherwise default to sibling directory
-DEFAULT_COMFY_ROOT="${COMFYUI_ROOT:-${PROJECT_ROOT}/../ComfyUI}"
+# Check if embedded service is set up
+if [ -d "${PROJECT_ROOT}/comfyui_service/ComfyUI" ]; then
+    DEFAULT_COMFY_ROOT="${PROJECT_ROOT}/comfyui_service/ComfyUI"
+else
+    DEFAULT_COMFY_ROOT="${COMFYUI_ROOT:-${PROJECT_ROOT}/../ComfyUI}"
+fi
 
 # Resolve relative path for default if needed
 if [[ "$DEFAULT_COMFY_ROOT" != /* ]]; then
@@ -51,7 +55,10 @@ echo "Using ComfyUI Root: $COMFYUI_ROOT"
 PYTHON_EXEC="python3"
 if [ -d "$COMFYUI_ROOT/venv" ]; then
     PYTHON_EXEC="$COMFYUI_ROOT/venv/bin/python3"
-    echo "Detected ComfyUI venv Python: $PYTHON_EXEC"
+    echo "Detected ComfyUI venv Python (Internal): $PYTHON_EXEC"
+elif [ -d "$COMFYUI_ROOT/../venv" ] && [[ "$COMFYUI_ROOT" == *"comfyui_service/ComfyUI"* ]]; then
+    PYTHON_EXEC="$COMFYUI_ROOT/../venv/bin/python3"
+    echo "Detected ComfyUI venv Python (Service): $PYTHON_EXEC"
 else
     echo "Using system python3 for ComfyUI"
 fi
