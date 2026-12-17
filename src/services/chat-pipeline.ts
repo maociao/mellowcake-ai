@@ -85,8 +85,11 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
 
     // Recall query: the message being answered, plus a little of what it responds to for
     // pronoun/topic resolution. Long concatenated queries blur retrieval and slow it down.
-    const focus = mode === 'chat' ? lastUser : last;
-    const counterpart = mode === 'chat' ? lastAssistant : lastUser;
+    // On a pass turn (the character continues without a new user message) the character's own
+    // last message is the freshest signal of where the conversation is heading.
+    const passTurn = mode === 'chat' && last?.role === 'assistant';
+    const focus = mode === 'chat' && !passTurn ? lastUser : last;
+    const counterpart = mode === 'chat' && !passTurn ? lastAssistant : lastUser;
     const query = [counterpart ? clip(counterpart.content, 300) : '', focus ? clip(focus.content, 600) : '']
         .filter(Boolean).join('\n');
 
@@ -180,6 +183,10 @@ async function computeLastSeenGap(session: Session, character: Character, person
         const previous = history[history.length - 2];
         const latestTime = parseDbDate(latest?.createdAt)?.getTime() || now;
 
+        // A pass turn after a pause: the latest message is the character's own, written back then.
+        if (latest?.role === 'assistant' && now - latestTime >= LAST_SEEN_MIN_GAP_MS) {
+            return formatTimeAgo(new Date(latestTime), new Date(now));
+        }
         // A pause inside this chat.
         const previousTime = parseDbDate(previous?.createdAt)?.getTime();
         if (previousTime && latestTime - previousTime >= LAST_SEEN_MIN_GAP_MS) {

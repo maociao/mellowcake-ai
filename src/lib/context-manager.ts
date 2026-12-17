@@ -251,8 +251,20 @@ export const contextManager = {
             for (const e of excerpts) turn.push(`(${e.date})\n${e.text}`);
         }
 
-        turn.push(`\nContinue the conversation as ${selfName}. ${styleLine}`);
+        // Pass turn: the user said nothing after the character's last message, so the character
+        // carries on by itself. Detected from the history, so regenerating such a reply works too.
+        const lastInHistory = history[history.length - 1];
+        const passTurn = mode === 'chat' && lastInHistory?.role === 'assistant';
+        if (passTurn) {
+            turn.push(`\n${userName} has not replied and is waiting for ${charName} to go on. Write ${charName}'s next message, picking up where ${charName} left off: the next thought, action or development. Move things forward; do not repeat or rephrase what ${charName} already said, and do not speak or act for ${userName}. ${styleLine}`);
+        } else {
+            turn.push(`\nContinue the conversation as ${selfName}. ${styleLine}`);
+        }
         const turnContent = turn.join('\n');
+        // Chat templates expect the user to speak before the model does; this stand-in is never saved.
+        const passNudge: ChatMessage | null = passTurn
+            ? { role: 'user', content: `(${userName} says nothing and lets ${charName} continue.)` }
+            : null;
 
         // ---------- History window ----------
         const formatMessage = (msg: DBMessage): ChatMessage => {
@@ -272,7 +284,7 @@ export const contextManager = {
         const overhead = 8; // per-message template tokens
         const cost = (m: ChatMessage) => estimateTokens(m.content) + overhead;
 
-        const fixedTokens = estimateTokens(systemContent) + estimateTokens(turnContent) + 2 * overhead;
+        const fixedTokens = estimateTokens(systemContent) + estimateTokens(turnContent) + 2 * overhead + (passNudge ? cost(passNudge) : 0);
         const historyBudget = Math.max(600, input.numCtx - input.numPredict - fixedTokens - 96);
 
         let startIndex = 0;
@@ -308,6 +320,8 @@ export const contextManager = {
                 content: (mode === 'chat' ? '' : `${charName}: `) + replaceVariables(character.firstMessage),
             });
         }
+
+        if (passNudge) out.push(passNudge);
 
         // Insert the per-turn block just before the latest turn from the other party.
         const otherRole = 'user'; // in both modes the party we answer is mapped to "user"

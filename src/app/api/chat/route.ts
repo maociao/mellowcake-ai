@@ -14,7 +14,10 @@ export async function POST(request: NextRequest) {
         const { sessionId, content, model, personaId, lorebooks, options, trimLength } = body;
         const wantsStream = body.stream !== false;
 
-        if (!sessionId || !content) {
+        // Pass turn: no user message; the character continues from its own last message.
+        const passTurn = body.pass === true;
+
+        if (!sessionId || (!content && !passTurn)) {
             return new NextResponse('Missing sessionId or content', { status: 400 });
         }
 
@@ -34,14 +37,17 @@ export async function POST(request: NextRequest) {
         const persona = activePersonaId ? (await personaService.getById(activePersonaId)) || null : null;
         const userName = persona?.name || 'User';
 
-        const [userMsg] = await chatService.addMessage(sessionId, 'user', content, undefined, userName);
+        const userMsg = passTurn ? null : (await chatService.addMessage(sessionId, 'user', content, undefined, userName))[0];
         const history = await chatService.getMessages(sessionId);
+        if (passTurn && history.length === 0) {
+            return new NextResponse('Nothing to continue from', { status: 400 });
+        }
         logger.endTimer('preprocessing');
 
         const llmOptions = effectiveOptions(session, options);
 
         const generate = async (emit: (event: Record<string, unknown>) => void) => {
-            emit({ type: 'user', message: userMsg });
+            if (userMsg) emit({ type: 'user', message: userMsg });
 
             const built = await prepareContext({
                 mode: 'chat',
@@ -55,7 +61,7 @@ export async function POST(request: NextRequest) {
                 logger,
             });
 
-            Logger.info(`[Chat API] Generating with ${selectedModel} (~${built.estimatedTokens} prompt tokens, ${built.memoryCount} memories)`);
+            Logger.info(`[Chat API] ${passTurn ? 'Continuing' : 'Generating'} with ${selectedModel} (~${built.estimatedTokens} prompt tokens, ${built.memoryCount} memories)`);
             logger.startTimer('llm_generation');
             const stats: GenerationStats = {};
             let raw = '';
@@ -65,7 +71,7 @@ export async function POST(request: NextRequest) {
                 emit({ type: 'token', text: delta });
             }
             logger.endTimer('llm_generation');
-            Logger.llm('chat', { messages: built.messages, response: raw, model: selectedModel, stats });
+            Logger.llm(passTurn ? 'chat-pass' : 'chat', { messages: built.messages, response: raw, model: selectedModel, stats });
 
             if (stats.promptTokens && stats.promptTokens >= built.numCtx - 8) {
                 Logger.warn(`[Chat API] Prompt filled the whole context window (${stats.promptTokens} tokens) - it was probably truncated. Raise OLLAMA_NUM_CTX.`);
