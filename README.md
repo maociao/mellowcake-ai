@@ -24,6 +24,7 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 - **Any Ollama Model**: Prompts are sent as chat messages, so the model's own template is applied (Llama 3, Mistral, ChatML, Gemma...).
 - **Dynamic Personas**: Create and manage user personas that can be linked to specific characters for tailored interactions.
 - **Lorebook System**: Advanced world-building with "Lore" entries that can be injected into prompts based on context.
+- **Image Generation**: Avatars and in-chat images through **ComfyUI** workflows, with an automatic face detail pass. The character can decide to send a picture on its own.
 - **Text-to-Speech (TTS)**: High-quality, emotive speech generation using **F5-TTS**, optimized for AMD GPUs via **ROCm**.
 - **Video Generation**: Create and manage character videos using **ComfyUI** workflows directly from the interface.
 - **Progressive Web App (PWA)**: Installable on mobile and desktop devices with secure, persistent authentication.
@@ -34,8 +35,8 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 **Note: This project is developed and tested primarily on AMD Hardware (Ryzen + Radeon).** It offers a first-class experience for AMD users often left behind by CUDA-exclusive projects.
 
 - **GPU**: AMD Radeon RX 7000 Series recommended (Tested heavily on **RX 7900 XT** / **XTX**).
-  - **VRAM**: **20GB+ recommended** for full concurrency (running Chat LLM, TTS model, and Image Generation simultaneously).
-  - *Minimum*: **16GB VRAM** should be sufficient, though you may experience slowdowns if running all services concurrently.
+  - **VRAM**: **20GB+ recommended**. With an 8B chat model everything (chat LLM, TTS, image generation) fits at once. A 24B chat model fills most of a 20GB card, so the app shares the GPU instead: ComfyUI models are unloaded after each generation and background memory work waits until the chat is idle (see [GPU sharing](#gpu-sharing)).
+  - *Minimum*: **16GB VRAM** with an 8B chat model, though you may experience slowdowns if running all services concurrently.
 - **RAM**: 32GB+ System RAM.
 - **OS**: Linux (Optimized for **ROCm 6.2**).
 - **Driver**: AMDGPU / ROCm 6.2+.
@@ -48,23 +49,26 @@ Before setting up, ensure you have the following installed:
 
 - **Node.js**: Version 20 or higher
 - **Python**: Version 3.11 or higher (for Hindsight)
-- **Ollama**: For running LLMs (local or remote)
+- **Ollama**: For running LLMs (local or remote). Use a current release: old versions (0.3.x) cannot load recent GGUF models.
 - **ComfyUI**: For image/video generation (running locally on port 8188 by default)
 
 ## Recommended Models
 
 For the best experience (and to match the intended design), we recommend using the following models:
 
-- **Chat & Memory LLM**: [L3-8B-Stheno-v3.2](https://huggingface.co/Sao10K/L3-8B-Stheno-v3.2) (Run via Ollama)
-  - *Why?* Excellent roleplay capabilities and follows instructions well for memory extraction.
+- **Chat LLM** (run via Ollama), pick one:
+  - [L3-8B-Stheno-v3.2](https://huggingface.co/Sao10K/L3-8B-Stheno-v3.2) – fast (about 100 tokens/s on an RX 7900 XT), 8k context, leaves room for every other service.
+  - [Cydonia-24B-v4.3](https://huggingface.co/TheDrummer/Cydonia-24B-v4.3-GGUF) (`hf.co/TheDrummer/Cydonia-24B-v4.3-GGUF:Q4_K_M`, 14GB) – noticeably better writing and memory use at about 35 tokens/s. Set `OLLAMA_NUM_CTX=8192` on a 20GB card; larger contexts spill onto the CPU and become very slow.
+- **Utility & Memory LLM**: `llama3.1:8b`
+  - *Why?* Summaries, the relationship profile, the diary and Hindsight fact extraction need a model that follows instructions; a plain instruct model does this more reliably than a roleplay finetune.
 - **Memory Embeddings**: [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)
   - *Why?* High performance, low resource usage, standard for RAG.
 - **Memory Reranker**: [ms-marco-MiniLM-L-6-v2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L-6-v2)
   - *Why?* Efficiently sorts relevant memories for better context.
 - **Text-to-Speech**: [F5-TTS](https://huggingface.co/SWivid/F5-TTS) (Base v1)
   - *Why?* State-of-the-art zero-shot voice cloning and emotive speech.
-- **Image Generation**: [RealCartoon Realistic v17](https://prompthero.com/ai-models/realcartoon-realistic-download/v17)
-  - *Why?* Consistent, high-quality semi-realistic anime style.
+- **Image Generation**: [RealCartoon Realistic v17](https://prompthero.com/ai-models/realcartoon-realistic-download/v17) (Stable Diffusion 1.5)
+  - *Why?* Consistent semi-realistic style in about 3GB of VRAM, so it can run next to the chat model. The workflows in `comfy_workflows/` need the **ComfyUI-Impact-Pack** and **ComfyUI-Inspire-Pack** custom nodes for the face detail pass.
 - **Video Generation**: [Wan 2.2 Image2Video](https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF)
   - *Why?* Capable of animating static character images into convincing loops.
 
@@ -87,7 +91,7 @@ npm install
 
 ### 3. Hindsight Memory Service Setup
 
-The memory system runs as a separate Python service.
+The memory system runs as a separate Python service. The repository vendors Hindsight 0.2.1:
 
 ```bash
 cd hindsight_service
@@ -95,6 +99,16 @@ python3 -m venv venv
 source venv/bin/activate
 pip install -r hindsight-api/requirements.txt
 ```
+
+**Hindsight 1.3 (recommended).** A newer Hindsight can be installed next to the vendored one and swapped in without touching the unit file or the old database:
+
+```bash
+mkdir -p ~/hindsight-1.3 && cd ~/hindsight-1.3
+python3 -m venv venv && venv/bin/pip install "hindsight-api==1.3.*"
+sudo HINDSIGHT_HOME=~/hindsight-1.3 scripts/switch-hindsight.sh upgrade   # rollback: ... rollback
+```
+
+The script adds a systemd drop-in that runs 1.3 on port 8888 with its own database, uses `llama3.1:8b` for extraction, tells it to keep lasting facts rather than play-by-play narration, and turns off observation consolidation (its prompts overflow Ollama's default context with small local models). Memories do not carry over between the two versions.
 
 ### 4. Environment Configuration
 
@@ -110,7 +124,10 @@ BASIC_AUTH_PASS="password"                  # Admin password
 OLLAMA_URL=http://127.0.0.1:11434
 OLLAMA_CHAT_MODEL="fluffy/l3-8b-stheno-v3.2"
 # OLLAMA_UTILITY_MODEL="llama3.1:8b"  # Optional: model for summaries, profile and diary (defaults to the chat model)
-OLLAMA_NUM_CTX=12288                  # Context window requested from Ollama on every call
+OLLAMA_NUM_CTX=12288                  # Context window requested from Ollama; capped at the model's own limit (8192 for Llama 3 finetunes)
+# OLLAMA_KEEP_ALIVE=30m               # How long Ollama keeps a model loaded
+# MAINTENANCE_IDLE_SECONDS=120        # Memory/profile/diary work waits until the chat is quiet this long (0 = right away)
+# PERIODIC_REFLECTION=false           # Also write a reflection into the lorebook every 13 turns
 
 # Hindsight Configuration
 HINDSIGHT_API_URL=http://localhost:8888
@@ -122,8 +139,9 @@ HINDSIGHT_API_LLM_BASE_URL=http://localhost:11434/v1
 COMFYUI_ROOT="../ComfyUI" # Absolute path or relative to project root
 COMFY_URL=http://127.0.0.1:8188
 COMFY_IMAGE_MODEL="realcartoonRealistic_v17.safetensors"
+# COMFY_FREE_AFTER_GENERATION=true    # Unload ComfyUI models from VRAM after each image/video
 
-# ComfyUI Video Configuration (Wan 2.1)
+# ComfyUI Video Configuration (Wan 2.2)
 COMFY_VIDEO_UNET_HIGH="Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf"
 COMFY_VIDEO_UNET_LOW="Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf"
 COMFY_VIDEO_VAE="wan_2.1_vae.safetensors"
@@ -142,6 +160,8 @@ Initialize the SQLite database using Drizzle Kit:
 ```bash
 npx drizzle-kit push
 ```
+
+Later schema additions are applied automatically at startup (see `ensureSchema` in `src/lib/db/index.ts`), so upgrading an existing install only needs a rebuild and restart.
 
 ### 6. TTS Service Setup
 
@@ -197,18 +217,33 @@ This will install and enable:
 - `comfyui.service`: ComfyUI backend service
 - `f5-tts.service`: F5-TTS backend service
 
+### GPU sharing
+
+On a single GPU the services compete for VRAM, so the app manages it:
+
+- **Chat model stays loaded.** Memory capture, the relationship profile and the diary use the utility model, which would evict a large chat model. They run only after `MAINTENANCE_IDLE_SECONDS` without a chat request, and the chat model is loaded again afterwards.
+- **ComfyUI lets go.** After each image or video the app asks ComfyUI to unload its models.
+- **Context is capped.** Prompts are budgeted to the smaller of `OLLAMA_NUM_CTX` and the model's own context length, so nothing is silently cut off.
+
+### Backups
+
+`scripts/backup.sh` archives the SQLite database, the Hindsight (pg0) databases and uploaded media to `~/backups`; run it from cron.
+
 ## Project Structure
 
 - `src/`
   - `app/` - Next.js App Router pages and API routes.
   - `components/` - React UI components.
   - `lib/` - Shared utilities, database, and auth logic.
-  - `services/` - Client-side services for API interaction.
+  - `services/` - Server-side services: LLM, chat pipeline, memory, profile, diary, lorebooks.
 - `tts_service/` - Python-based F5-TTS API server.
-- `hindsight_service/` - Python-based Hindsight API server.
+- `hindsight_service/` - Python-based Hindsight API server (vendored 0.2.1).
+- `comfy_workflows/` - ComfyUI workflows for avatars, chat images and video, read on every request.
 - `drizzle/` - Database migration files.
 - `scripts/` - Utility scripts for setup and deployment.
-  - `manage-memories.ts`: CLI for listing and deleting Hindsight memories.
+  - `manage-memories.ts`: CLI for listing, deleting and reprocessing Hindsight memories.
+  - `switch-hindsight.sh`: Switch the `hindsight` service to Hindsight 1.3 and back.
+  - `backup.sh`: Backup of databases and media.
   - `sync-banks.ts`: Syncs Hindsight memory bank configurations for all characters.
 - `public/` - Static assets, including PWA manifest and icons.
 
