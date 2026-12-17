@@ -248,7 +248,7 @@ export function runMaintenance(args: MaintenanceArgs) {
         if (!session) return;
         const all = await chatService.getMessages(sessionId);
         const turnCount = session.userTurnCount || 0;
-        const reflectionDue = turnCount > 0 && turnCount % 13 === 0 && all[all.length - 1]?.role === 'assistant';
+        const reflectionDue = CONFIG.PERIODIC_REFLECTION && turnCount > 0 && turnCount % 13 === 0 && all[all.length - 1]?.role === 'assistant';
 
         const existing = maintenanceState.pending.get(sessionId);
         if (existing?.timer) clearTimeout(existing.timer);

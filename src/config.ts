@@ -13,6 +13,10 @@ export const CONFIG = {
     OLLAMA_UTILITY_MODEL: process.env.OLLAMA_UTILITY_MODEL || CHAT_MODEL,
     // Context window actually requested from Ollama. Without this Ollama silently truncates at its default.
     OLLAMA_NUM_CTX: int(process.env.OLLAMA_NUM_CTX, 12288),
+    // Every 13 turns, write a Hindsight reflection into the character's lorebook. Off by default:
+    // the diary and relationship profile cover this, and the generic keywords of those entries
+    // crowded out hand-written lore. Reflections can still be triggered manually.
+    PERIODIC_REFLECTION: process.env.PERIODIC_REFLECTION === 'true',
     // Memory capture, profile and diary updates wait until no chat request has arrived for this
     // many seconds, so the helper model never evicts the chat model mid-conversation. 0 = run at once.
     MAINTENANCE_IDLE_SECONDS: Math.max(0, parseInt(process.env.MAINTENANCE_IDLE_SECONDS || '120', 10) || 0),

@@ -27,6 +27,10 @@ OLLAMA_BASE="${OLLAMA_BASE:-http://localhost:11434/v1}"
 # runs away until the request times out, retries for the better part of an hour and keeps evicting
 # the chat model from VRAM. Mellowcake keeps its own relationship profile instead, so it is off.
 ENABLE_OBSERVATIONS="${ENABLE_OBSERVATIONS:-false}"
+# What fact extraction should keep. Without this a small model records play-by-play narration
+# (gestures, sensations, who asked what): 39 "facts" from three short exchanges versus 19 lasting
+# ones with it. Must not contain double quotes, percent signs or backslashes (systemd unit syntax).
+RETAIN_MISSION="${RETAIN_MISSION:-Keep only lasting knowledge from this roleplay conversation: facts about the people (background, job, family, friends, preferences, dislikes, habits), plans and commitments with their dates, important events and decisions, and changes in the relationship between them. Do not record moment-by-moment actions, gestures, facial expressions, physical sensations, small talk, or what someone asked or said unless it reveals a lasting fact. Summarize an intimate or sexual scene as one fact about what happened and what it showed about their dynamic. Never record the same fact twice. A short exchange usually yields between 0 and 5 facts.}"
 # Own embedded Postgres instance, separate from the 0.2.1 one (which listens on 5432).
 DATABASE_URL="${DATABASE_URL:-pg0://mellowcake-hindsight:5433}"
 
@@ -69,6 +73,7 @@ Environment=HINDSIGHT_API_LLM_API_KEY=ollama
 Environment=HINDSIGHT_API_LLM_MODEL=${HINDSIGHT_MODEL}
 Environment=HINDSIGHT_API_LLM_BASE_URL=${OLLAMA_BASE}
 Environment=HINDSIGHT_API_ENABLE_OBSERVATIONS=${ENABLE_OBSERVATIONS}
+Environment="HINDSIGHT_API_RETAIN_MISSION=${RETAIN_MISSION}"
 ExecStart=
 ExecStart=${HINDSIGHT_HOME}/venv/bin/hindsight-api --host 0.0.0.0 --port 8888
 EOF
