@@ -1,9 +1,10 @@
 import { chatService } from './chat-service';
-import { getContextLimit, warmModel } from './llm-service';
+import { getContextLimit, warmModel, isModelLoaded } from './llm-service';
 import { characterService } from './character-service';
 import { memoryService } from './memory-service';
 import { lorebookService } from './lorebook-service';
 import { profileService } from './profile-service';
+import { rawSqlite } from '@/lib/db';
 import { diaryService } from './diary-service';
 import { excerptService } from './excerpt-service';
 import { contextManager, formatTimeAgo, parseDbDate, cleanMessageContent, type BuildContextResult } from '@/lib/context-manager';
@@ -376,6 +377,54 @@ function rewarmChatModel() {
     };
     attempt();
     setTimeout(attempt, 90_000).unref?.();
+}
+
+const DIARY_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * Diary entries are written once a sitting has been quiet for a few hours, but the check above
+ * only runs after a chat with that character - so an entry would wait for the next visit.
+ * This hourly sweep writes them on their own. It stays out of the way of an active chat and
+ * puts the chat model back if it had to borrow the GPU.
+ */
+async function diarySweep() {
+    if (!CONFIG.DIARY) return;
+    const idleMs = Math.max(CONFIG.MAINTENANCE_IDLE_SECONDS * 1000, 60_000);
+    if (Date.now() - maintenanceState.lastActivity < idleMs) return;
+    if (maintenanceState.running.size > 0 || maintenanceState.pending.size > 0) return;
+    try {
+        const recent = rawSqlite.prepare(
+            `SELECT DISTINCT s.character_id AS id FROM chat_sessions s
+             JOIN chat_messages m ON m.session_id = s.id
+             WHERE m.created_at > datetime('now', '-14 days')`
+        ).all() as { id: number }[];
+        if (recent.length === 0) return;
+        const countEntries = () => (rawSqlite.prepare('SELECT COUNT(*) AS n FROM diary_entries').get() as { n: number }).n;
+        const before = countEntries();
+        const chatModelWasLoaded = await isModelLoaded(CONFIG.OLLAMA_CHAT_MODEL);
+        for (const { id } of recent) {
+            if (Date.now() - maintenanceState.lastActivity < idleMs) break; // someone started chatting
+            await diaryService.catchUp(id);
+        }
+        const written = countEntries() - before;
+        if (written > 0) {
+            Logger.info(`[Chat Pipeline] Diary sweep wrote ${written} entr${written === 1 ? 'y' : 'ies'}`);
+            if (chatModelWasLoaded) rewarmChatModel();
+        }
+    } catch (err) {
+        Logger.error('[Chat Pipeline] Diary sweep failed:', err);
+    }
+}
+
+/** Starts the hourly diary sweep once per process (called from instrumentation at server start). */
+export function startDiarySweep() {
+    const g = globalThis as Record<string, unknown>;
+    if (g.__mellowcakeDiarySweep) return;
+    // First pass shortly after start, then hourly.
+    setTimeout(() => void diarySweep(), 3 * 60 * 1000).unref?.();
+    const timer = setInterval(() => void diarySweep(), DIARY_SWEEP_INTERVAL_MS);
+    timer.unref?.();
+    g.__mellowcakeDiarySweep = timer;
 }
 
 /**

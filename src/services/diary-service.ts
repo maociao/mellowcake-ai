@@ -39,8 +39,8 @@ export const diaryService = {
 
     /**
      * Writes diary entries for finished conversation sittings of this character.
-     * Called opportunistically (fire-and-forget) when a chat is opened or continued;
-     * there is no scheduler, so "finished" means "quiet for a few hours".
+     * Called after a chat with the character and by the hourly sweep in chat-pipeline;
+     * "finished" means "quiet for a few hours".
      */
     async catchUp(characterId: number) {
         if (!CONFIG.DIARY || running) return;
