@@ -41,6 +41,8 @@ export interface BuildContextInput {
     responseStyle?: 'short' | 'long';
     numCtx: number;
     numPredict: number;
+    /** How to prompt when the history ends on the character's own message. Default 'continue'. */
+    passStyle?: 'continue' | 'nudge';
     now?: Date;
 }
 
@@ -253,17 +255,22 @@ export const contextManager = {
 
         // Pass turn: the user said nothing after the character's last message, so the character
         // carries on by itself. Detected from the history, so regenerating such a reply works too.
+        //  - 'continue' (default): the prompt simply ends on the character's last message and the
+        //    model carries on from it. No extra instructions, which keeps it from restating itself.
+        //  - 'nudge': for when the model has nothing to add that way (it considers its message
+        //    finished). A stand-in for the silent turn makes it react to the silence instead.
         const lastInHistory = history[history.length - 1];
         const passTurn = mode === 'chat' && lastInHistory?.role === 'assistant';
-        if (passTurn) {
-            turn.push(`\n${userName} has not replied and is waiting for ${charName} to go on. Write ${charName}'s next message, picking up where ${charName} left off: the next thought, action or development. Move things forward; do not repeat or rephrase what ${charName} already said, and do not speak or act for ${userName}. ${styleLine}`);
+        const nudge = passTurn && input.passStyle === 'nudge';
+        if (nudge) {
+            turn.push(`\n${userName} gave no reply. Write what ${charName} says or does next. Mention the silence briefly at most, then move things forward. Never repeat sentences from ${charName}'s earlier messages, and do not speak or act for ${userName}. ${styleLine}`);
         } else {
             turn.push(`\nContinue the conversation as ${selfName}. ${styleLine}`);
         }
         const turnContent = turn.join('\n');
         // Chat templates expect the user to speak before the model does; this stand-in is never saved.
         const passNudge: ChatMessage | null = passTurn
-            ? { role: 'user', content: `(${userName} says nothing and lets ${charName} continue.)` }
+            ? { role: 'user', content: `(${userName} stays silent.)` }
             : null;
 
         // ---------- History window ----------
@@ -321,7 +328,7 @@ export const contextManager = {
             });
         }
 
-        if (passNudge) out.push(passNudge);
+        if (passNudge && nudge) out.push(passNudge);
 
         // Insert the per-turn block just before the latest turn from the other party.
         const otherRole = 'user'; // in both modes the party we answer is mapped to "user"

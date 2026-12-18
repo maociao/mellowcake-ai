@@ -1,5 +1,5 @@
 import { chatService } from './chat-service';
-import { getContextLimit, warmModel, isModelLoaded } from './llm-service';
+import { llmService, getContextLimit, warmModel, isModelLoaded, type ChatMessage, type GenerationStats } from './llm-service';
 import { characterService } from './character-service';
 import { memoryService } from './memory-service';
 import { lorebookService } from './lorebook-service';
@@ -42,6 +42,8 @@ export interface PreparedContext extends BuildContextResult {
     numCtx: number;
     linkedCharacter: Character | null;
     memoryCount: number;
+    /** Only on a pass turn: the prompt to use if continuing the last message yields nothing. */
+    passFallbackMessages: ChatMessage[] | null;
 }
 
 function clip(text: string, max: number) {
@@ -141,7 +143,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
     const numCtx = await getContextLimit(input.model);
 
     logger?.startTimer('context_construction');
-    const built = contextManager.buildChatMessages({
+    const buildInput: Parameters<typeof contextManager.buildChatMessages>[0] = {
         mode,
         character,
         persona,
@@ -159,7 +161,12 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         responseStyle: (session.responseStyle as 'short' | 'long') || 'long',
         numCtx,
         numPredict: input.numPredict,
-    });
+    };
+    const built = contextManager.buildChatMessages(buildInput);
+    // Pass turn: keep a second prompt ready in case plain continuation produces nothing.
+    const passFallbackMessages = passTurn
+        ? contextManager.buildChatMessages({ ...buildInput, passStyle: 'nudge' }).messages
+        : null;
     logger?.endTimer('context_construction');
 
     if (logger) {
@@ -173,7 +180,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         logger.logMetric('context_usage_pct', (built.estimatedTokens / numCtx) * 100);
     }
 
-    return { ...built, numCtx, linkedCharacter, memoryCount: memories.length };
+    return { ...built, numCtx, linkedCharacter, memoryCount: memories.length, passFallbackMessages };
 }
 
 async function computeLastSeenGap(session: Session, character: Character, persona: Persona | null, history: Message[]): Promise<string | null> {
@@ -201,6 +208,76 @@ async function computeLastSeenGap(session: Session, character: Character, person
         Logger.warn('[Chat Pipeline] Failed to compute last-seen gap', e);
     }
     return null;
+}
+
+const echoKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+/**
+ * On a pass turn the model likes to re-enter by restating how its previous message ended.
+ * Drops sentences of the reply that repeat a sentence of that message.
+ */
+export function removeEchoedSentences(reply: string, previous: string | undefined): string {
+    if (!previous) return reply;
+    const SENTENCE = /[^.!?\u2026\n*]+[.!?\u2026]+/g;
+    const closing = new Set(
+        (cleanMessageContent(previous).match(SENTENCE) || []).map(echoKey).filter(k => k.length >= 16)
+    );
+    if (closing.size === 0) return reply;
+    // Split on single asterisks: odd pieces are *actions*, even pieces are speech. (Bold "**"
+    // yields an empty piece between its two asterisks and is put back unchanged.)
+    const pieces = reply.split('*').map(piece => piece.replace(SENTENCE, sentence => (closing.has(echoKey(sentence)) ? '' : sentence)));
+    let cleaned = '';
+    for (let i = 0; i < pieces.length; i++) {
+        const isAction = i % 2 === 1 && i < pieces.length - 1;
+        const emptied = isAction && pieces[i].trim() === '' && reply.split('*')[i].trim() !== '';
+        if (isAction) cleaned += emptied ? '' : `*${pieces[i]}*`;
+        else cleaned += (i % 2 === 1 ? '*' : '') + pieces[i]; // odd last piece: an unmatched asterisk
+    }
+    cleaned = cleaned
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .replace(/(^|\n)[ \t]+/g, '$1')
+        .replace(/ {2,}/g, ' ')
+        .trim();
+    // If nearly everything was an echo, keep the original rather than an empty bubble.
+    return cleaned.length >= 20 ? cleaned : reply;
+}
+
+const PASS_MIN_CHARS = 24;
+
+/**
+ * Streams the reply. On a pass turn it first lets the model continue its own last message; if
+ * that yields next to nothing (the model considers the message finished), it tries again with
+ * the prompt that makes the character react to the user's silence. Nothing is emitted for the
+ * abandoned attempt. Returns the text and the prompt that produced it.
+ */
+export async function streamReply(
+    model: string,
+    built: PreparedContext,
+    params: Record<string, any>,
+    stats: GenerationStats,
+    emit: (event: Record<string, unknown>) => void,
+): Promise<{ raw: string; messages: ChatMessage[] }> {
+    const fallback = built.passFallbackMessages;
+    let raw = '';
+    let released = !fallback;
+    for await (const delta of llmService.chatStream(model, built.messages, params, stats)) {
+        raw += delta;
+        if (released) emit({ type: 'token', text: delta });
+        else if (raw.trim().length >= PASS_MIN_CHARS) {
+            released = true;
+            emit({ type: 'token', text: raw });
+        }
+    }
+    if (released || !fallback) return { raw, messages: built.messages };
+
+    Logger.info('[Chat Pipeline] Pass turn: nothing to continue, prompting for a reaction instead');
+    raw = '';
+    for await (const delta of llmService.chatStream(model, fallback, params, stats)) {
+        raw += delta;
+        emit({ type: 'token', text: delta });
+    }
+    return { raw, messages: fallback };
 }
 
 /** Cleans up raw model output the same way for streamed and non-streamed replies. */

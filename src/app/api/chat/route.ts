@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { chatService } from '@/services/chat-service';
 import { characterService } from '@/services/character-service';
 import { personaService } from '@/services/persona-service';
-import { llmService, type GenerationStats } from '@/services/llm-service';
-import { prepareContext, finalizeResponse, runMaintenance, ndjsonResponse, resolveLorebookNames, effectiveOptions } from '@/services/chat-pipeline';
+import { type GenerationStats } from '@/services/llm-service';
+import { prepareContext, finalizeResponse, removeEchoedSentences, streamReply, runMaintenance, ndjsonResponse, resolveLorebookNames, effectiveOptions } from '@/services/chat-pipeline';
 import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
@@ -64,23 +64,21 @@ export async function POST(request: NextRequest) {
             Logger.info(`[Chat API] ${passTurn ? 'Continuing' : 'Generating'} with ${selectedModel} (~${built.estimatedTokens} prompt tokens, ${built.memoryCount} memories)`);
             logger.startTimer('llm_generation');
             const stats: GenerationStats = {};
-            let raw = '';
             const params = { ...llmOptions, num_ctx: built.numCtx, stop: [`\n${userName}:`] };
-            for await (const delta of llmService.chatStream(selectedModel, built.messages, params, stats)) {
-                raw += delta;
-                emit({ type: 'token', text: delta });
-            }
+            const { raw, messages: promptMessages } = await streamReply(selectedModel, built, params, stats, emit);
             logger.endTimer('llm_generation');
-            Logger.llm(passTurn ? 'chat-pass' : 'chat', { messages: built.messages, response: raw, model: selectedModel, stats });
+            Logger.llm(passTurn ? 'chat-pass' : 'chat', { messages: promptMessages, response: raw, model: selectedModel, stats });
 
             if (stats.promptTokens && stats.promptTokens >= built.numCtx - 8) {
                 Logger.warn(`[Chat API] Prompt filled the whole context window (${stats.promptTokens} tokens) - it was probably truncated. Raise OLLAMA_NUM_CTX.`);
             }
 
             logger.startTimer('postprocessing');
-            const responseContent = finalizeResponse(raw, character.name, trimLength) || '...';
+            const previous = history[history.length - 1];
+            const echoFree = previous?.role === 'assistant' ? removeEchoedSentences(raw, previous.content) : raw;
+            const responseContent = finalizeResponse(echoFree, character.name, trimLength) || '...';
             const promptUsed = JSON.stringify({
-                messages: built.messages,
+                messages: promptMessages,
                 breakdown: built.breakdown,
                 model: selectedModel,
                 contextLimit: built.numCtx,
