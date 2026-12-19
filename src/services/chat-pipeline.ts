@@ -20,6 +20,7 @@ type Persona = typeof personas.$inferSelect;
 type Message = typeof chatMessages.$inferSelect;
 
 const RETAIN_EVERY_USER_TURNS = 3;
+const MAX_MIN_P = 0.3;
 const SUMMARY_CHUNK_CHARS = 9000;
 const LAST_SEEN_MIN_GAP_MS = 60 * 60 * 1000;
 
@@ -65,6 +66,9 @@ export function resolveLorebookNames(override: unknown, session: Session, charac
 /** Applies per-style temperature overrides stored on the session. */
 export function effectiveOptions(session: Session, options: Record<string, any> | undefined) {
     const result = { ...(options || {}) };
+    // A device may still have a higher value saved from before the slider was capped; near 1 it
+    // leaves the model a single choice per word, so every regeneration comes out the same.
+    if (typeof result.min_p === 'number' && result.min_p > MAX_MIN_P) result.min_p = MAX_MIN_P;
     if (session.responseStyle === 'short' && session.shortTemperature != null) result.temperature = session.shortTemperature;
     else if (session.responseStyle === 'long' && session.longTemperature != null) result.temperature = session.longTemperature;
     return result;
