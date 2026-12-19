@@ -74,7 +74,7 @@ export async function POST(request: NextRequest) {
                 logger,
             });
 
-            Logger.info(`[Regenerate API] Regenerating message ${messageId} with ${selectedModel} (~${built.estimatedTokens} prompt tokens)`);
+            Logger.info(`[Regenerate API] Regenerating message ${messageId} with ${selectedModel} (~${built.estimatedTokens} prompt tokens; temperature ${llmOptions.temperature ?? 'default'}, top_p ${llmOptions.top_p ?? 'default'}, top_k ${llmOptions.top_k ?? 'default'}, min_p ${llmOptions.min_p ?? 'default'})`);
             logger.startTimer('llm_generation');
             const stats: GenerationStats = {};
             const params = { ...llmOptions, num_ctx: built.numCtx, stop: [`\n${userName}:`] };
