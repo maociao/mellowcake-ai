@@ -50,3 +50,15 @@ export function nextSpeechChunk(speakable: string, from: number, first: boolean)
     }
     return null;
 }
+
+/**
+ * The reply as it is saved after a call turn: spoken words only, ending on a finished sentence.
+ * A reply that ran into the length limit loses its unfinished last sentence instead of stopping mid-word.
+ */
+export function callReply(raw: string): string {
+    const text = speakableText(raw, true).trim();
+    if (/[.!?…]["')\]]*$/.test(text)) return text;
+    let end = -1;
+    for (const match of text.matchAll(/[.!?…]+["')\]]*(?=\s)/g)) end = match.index + match[0].length;
+    return end > 0 ? text.slice(0, end) : text;
+}

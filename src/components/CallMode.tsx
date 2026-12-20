@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Image from 'next/image';
 import { readEventStream } from '@/lib/stream-client';
 import { nextSpeechChunk, speakableText } from '@/lib/call-speech';
@@ -373,81 +374,140 @@ export default function CallMode(props: CallModeProps) {
         streamRef.current?.getAudioTracks().forEach(track => { track.enabled = !next; });
     };
 
-    const listening = state === 'listening';
-    const ring = listening && !muted ? 1 + level * 0.25 : 1;
+    // Call length, shown under the name.
+    const [seconds, setSeconds] = useState(0);
+    useEffect(() => {
+        const timer = setInterval(() => setSeconds(value => value + 1), 1000);
+        return () => clearInterval(timer);
+    }, []);
+    const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
-    return (
-        <div className="fixed inset-0 z-50 bg-gray-950/95 flex flex-col items-center justify-between p-6 text-white">
-            <div className="text-center mt-6">
-                <div className="text-xl font-semibold">{character.name}</div>
-                <div className="text-sm text-gray-400 mt-1">
-                    {muted && listening ? 'Muted' : listening && speechDetected ? 'Listening… (hearing you)' : STATUS[state]}
-                </div>
+    // The page behind must not scroll or show through while the call is open.
+    useEffect(() => {
+        const previous = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        return () => { document.body.style.overflow = previous; };
+    }, []);
+
+    const listening = state === 'listening';
+    const speaking = state === 'speaking';
+    const hearing = listening && !muted;
+    const ring = hearing ? 1 + level * 0.18 : 1;
+    const status = muted && listening ? 'Muted' : listening && speechDetected ? 'Hearing you…' : STATUS[state];
+    const accent = speaking ? 'ring-blue-500' : hearing ? 'ring-green-500' : state === 'error' ? 'ring-red-500' : 'ring-gray-600';
+    const label = 'mt-2 block text-sm text-gray-300';
+
+    // Rendered on the body so nothing in the chat page can sit above it or clip it.
+    return createPortal(
+        <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Call with ${character.name}`}
+            className="fixed inset-0 z-[1000] flex flex-col items-center bg-gray-950 text-white overflow-hidden"
+            style={{ paddingTop: 'max(1.5rem, env(safe-area-inset-top))', paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}
+        >
+            {character.avatarPath && (
+                <Image
+                    src={character.avatarPath}
+                    alt=""
+                    fill
+                    aria-hidden
+                    className="object-cover blur-3xl scale-125 opacity-25 pointer-events-none select-none"
+                    unoptimized
+                />
+            )}
+
+            <div className="relative text-center px-6 pt-4">
+                <div className="text-2xl font-semibold">{character.name}</div>
+                <div className="text-base text-gray-300 mt-1" aria-live="polite">{status}</div>
+                <div className="text-sm text-gray-500 mt-1 tabular-nums">{clock}</div>
             </div>
 
-            <div className="flex flex-col items-center gap-6 w-full max-w-md">
-                <div
-                    className={`relative w-40 h-40 rounded-full overflow-hidden bg-gray-700 transition-transform duration-100 ring-4 ${
-                        state === 'speaking' ? 'ring-blue-500' : listening && !muted ? 'ring-green-500' : 'ring-gray-600'
-                    }`}
-                    style={{ transform: `scale(${ring})` }}
-                >
-                    {character.avatarPath ? (
-                        <Image src={character.avatarPath} alt={character.name} fill className="object-cover" unoptimized />
-                    ) : (
-                        <div className="flex items-center justify-center h-full text-5xl">{character.name[0]}</div>
+            <div className="relative flex-1 min-h-0 w-full max-w-lg flex flex-col items-center justify-center gap-6 px-6">
+                <div className="relative shrink-0">
+                    {(speaking || (hearing && speechDetected)) && (
+                        <span className={`absolute inset-0 rounded-full animate-ping opacity-30 ${speaking ? 'bg-blue-500' : 'bg-green-500'}`} />
                     )}
+                    <div
+                        className={`relative w-52 h-52 sm:w-64 sm:h-64 rounded-full overflow-hidden bg-gray-800 ring-4 shadow-2xl transition-transform duration-100 ${accent}`}
+                        style={{ transform: `scale(${ring})` }}
+                    >
+                        {character.avatarPath ? (
+                            <Image src={character.avatarPath} alt={character.name} fill className="object-cover" unoptimized />
+                        ) : (
+                            <div className="flex items-center justify-center h-full text-7xl">{character.name[0]}</div>
+                        )}
+                    </div>
                 </div>
 
-                <div className="w-full min-h-[7rem] text-center space-y-2">
-                    {heard && <p className="text-sm text-gray-400 line-clamp-3">You: {heard}</p>}
-                    {reply && <p className="text-base text-gray-100 line-clamp-5">{reply}</p>}
+                <div className="w-full min-h-[6rem] max-h-[30vh] overflow-y-auto text-center space-y-2">
+                    {heard && <p className="text-sm text-gray-400">You: {heard}</p>}
+                    {reply && <p className="text-lg leading-snug text-gray-100">{reply}</p>}
                     {error && <p className="text-sm text-red-400">{error}</p>}
                 </div>
             </div>
 
-            <div className="w-full max-w-md space-y-5 mb-4">
-                <div className="flex items-center justify-center gap-2 text-xs text-gray-400">
-                    <span>Send after silence of</span>
-                    {SILENCE_CHOICES.map(seconds => (
+            <div className="relative w-full max-w-lg px-6 space-y-6">
+                <div className="flex items-center justify-center gap-2 text-sm text-gray-400">
+                    <span>Send after</span>
+                    {SILENCE_CHOICES.map(choice => (
                         <button
-                            key={seconds}
-                            onClick={() => props.onSilenceSecondsChange(seconds)}
-                            className={`px-2 py-1 rounded-full border ${
-                                props.silenceSeconds === seconds ? 'border-blue-500 text-white bg-blue-600/30' : 'border-gray-700 hover:border-gray-500'
+                            key={choice}
+                            onClick={() => props.onSilenceSecondsChange(choice)}
+                            className={`min-w-[3rem] px-3 py-2 rounded-full border ${
+                                props.silenceSeconds === choice ? 'border-blue-500 text-white bg-blue-600/40' : 'border-gray-700 hover:border-gray-500'
                             }`}
                         >
-                            {seconds}s
+                            {choice}s
                         </button>
                     ))}
+                    <span>of silence</span>
                 </div>
 
-                <div className="flex items-center justify-center gap-6">
-                    <button
-                        onClick={toggleMute}
-                        disabled={state === 'error' || state === 'connecting'}
-                        className={`w-14 h-14 rounded-full text-sm font-medium disabled:opacity-40 ${muted ? 'bg-yellow-600' : 'bg-gray-700 hover:bg-gray-600'}`}
-                        title={muted ? 'Unmute the microphone' : 'Mute the microphone'}
-                    >
-                        {muted ? 'Unmute' : 'Mute'}
-                    </button>
-                    <button
-                        onClick={hangUp}
-                        className="w-20 h-20 rounded-full bg-red-600 hover:bg-red-500 text-sm font-semibold"
-                        title="End the call"
-                    >
-                        End
-                    </button>
-                    <button
-                        onClick={() => void finishUtterance()}
-                        disabled={!listening || !speechDetected}
-                        className="w-14 h-14 rounded-full bg-blue-600 hover:bg-blue-500 text-sm font-medium disabled:opacity-40"
-                        title="Send what you said now, without waiting for the silence"
-                    >
-                        Send
-                    </button>
+                <div className="flex items-start justify-center gap-8 sm:gap-10">
+                    <div className="text-center">
+                        <button
+                            onClick={toggleMute}
+                            disabled={state === 'error' || state === 'connecting'}
+                            aria-label={muted ? 'Unmute the microphone' : 'Mute the microphone'}
+                            className={`w-20 h-20 rounded-full flex items-center justify-center disabled:opacity-40 ${muted ? 'bg-yellow-600' : 'bg-gray-700 hover:bg-gray-600'}`}
+                        >
+                            <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                <rect x="9" y="3" width="6" height="11" rx="3" />
+                                <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+                                {muted && <path d="M4 4l16 16" />}
+                            </svg>
+                        </button>
+                        <span className={label}>{muted ? 'Unmute' : 'Mute'}</span>
+                    </div>
+                    <div className="text-center">
+                        <button
+                            onClick={hangUp}
+                            aria-label="End the call"
+                            className="w-24 h-24 rounded-full flex items-center justify-center bg-red-600 hover:bg-red-500 shadow-lg"
+                        >
+                            <svg viewBox="0 0 24 24" className="w-11 h-11 rotate-[135deg]" fill="currentColor">
+                                <path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25c1.1.37 2.3.57 3.6.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.3.2 2.5.57 3.6a1 1 0 0 1-.25 1z" />
+                            </svg>
+                        </button>
+                        <span className={label}>End</span>
+                    </div>
+                    <div className="text-center">
+                        <button
+                            onClick={() => void finishUtterance()}
+                            disabled={!listening || !speechDetected}
+                            aria-label="Send what you said now, without waiting for the silence"
+                            className="w-20 h-20 rounded-full flex items-center justify-center bg-blue-600 hover:bg-blue-500 disabled:opacity-40"
+                        >
+                            <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M5 12h14M13 6l6 6-6 6" />
+                            </svg>
+                        </button>
+                        <span className={label}>Send</span>
+                    </div>
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 }

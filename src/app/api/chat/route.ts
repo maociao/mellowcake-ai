@@ -7,6 +7,7 @@ import { prepareContext, finalizeResponse, removeEchoedSentences, streamReply, r
 import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
+import { callReply } from '@/lib/call-speech';
 
 export async function POST(request: NextRequest) {
     try {
@@ -48,7 +49,7 @@ export async function POST(request: NextRequest) {
 
         const llmOptions = effectiveOptions(session, options);
         // Spoken replies are short; a low limit also keeps a rambling reply from holding up the call.
-        if (callMode) llmOptions.num_predict = Math.min(llmOptions.num_predict || 120, 120);
+        if (callMode) llmOptions.num_predict = Math.min(llmOptions.num_predict || 160, 160);
 
         const generate = async (emit: (event: Record<string, unknown>) => void) => {
             if (userMsg) emit({ type: 'user', message: userMsg });
@@ -81,8 +82,8 @@ export async function POST(request: NextRequest) {
             logger.startTimer('postprocessing');
             const previous = history[history.length - 1];
             const echoFree = previous?.role === 'assistant' ? removeEchoedSentences(raw, previous.content) : raw;
-            // A call has no pictures: drop an image tag if the model wrote one anyway.
-            const spoken = callMode ? echoFree.replace(/\[GENERATE_IMAGE:[^\]]*\]?/g, '') : echoFree;
+            // A call is speech only: drop actions and image tags the model wrote anyway, and an unfinished last sentence.
+            const spoken = callMode ? callReply(echoFree) : echoFree;
             const responseContent = finalizeResponse(spoken, character.name, trimLength) || '...';
             const promptUsed = JSON.stringify({
                 messages: promptMessages,

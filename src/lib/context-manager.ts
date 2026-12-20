@@ -345,6 +345,14 @@ export const contextManager = {
                 break;
             }
         }
+        // Call mode: a character card written in *action* style pulls hard towards narration, so the
+        // reminder is repeated right where the model starts writing. Prompt only, never saved.
+        if (input.callMode && mode === 'chat' && !passTurn && out[insertAt]) {
+            out[insertAt] = {
+                ...out[insertAt],
+                content: `${out[insertAt].content}\n\n(Voice call. Answer only with the words ${charName} says out loud: one to three short sentences, then stop. No asterisks, no actions, no narration.)`,
+            };
+        }
         out.splice(insertAt, 0, { role: 'system', content: turnContent });
         messages.push(...out);
 
