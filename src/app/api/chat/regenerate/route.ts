@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { chatService } from '@/services/chat-service';
 import { characterService } from '@/services/character-service';
 import { personaService } from '@/services/persona-service';
-import { llmService, type GenerationStats } from '@/services/llm-service';
-import { prepareContext, finalizeResponse, ndjsonResponse, resolveLorebookNames, effectiveOptions } from '@/services/chat-pipeline';
+import { type GenerationStats } from '@/services/llm-service';
+import { prepareContext, finalizeResponse, removeEchoedSentences, streamReply, ndjsonResponse, resolveLorebookNames, effectiveOptions } from '@/services/chat-pipeline';
 import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
@@ -74,22 +74,20 @@ export async function POST(request: NextRequest) {
                 logger,
             });
 
-            Logger.info(`[Regenerate API] Regenerating message ${messageId} with ${selectedModel} (~${built.estimatedTokens} prompt tokens)`);
+            Logger.info(`[Regenerate API] Regenerating message ${messageId} with ${selectedModel} (~${built.estimatedTokens} prompt tokens; temperature ${llmOptions.temperature ?? 'default'}, top_p ${llmOptions.top_p ?? 'default'}, top_k ${llmOptions.top_k ?? 'default'}, min_p ${llmOptions.min_p ?? 'default'})`);
             logger.startTimer('llm_generation');
             const stats: GenerationStats = {};
-            let raw = '';
             const params = { ...llmOptions, num_ctx: built.numCtx, stop: [`\n${userName}:`] };
-            for await (const delta of llmService.chatStream(selectedModel, built.messages, params, stats)) {
-                raw += delta;
-                emit({ type: 'token', text: delta });
-            }
+            const { raw, messages: promptMessages } = await streamReply(selectedModel, built, params, stats, emit);
             logger.endTimer('llm_generation');
-            Logger.llm('regenerate', { messages: built.messages, response: raw, model: selectedModel, stats });
+            Logger.llm('regenerate', { messages: promptMessages, response: raw, model: selectedModel, stats });
 
             logger.startTimer('postprocessing');
-            const responseContent = finalizeResponse(raw, character.name, trimLength) || '...';
+            const previous = history[history.length - 1];
+            const echoFree = previous?.role === 'assistant' ? removeEchoedSentences(raw, previous.content) : raw;
+            const responseContent = finalizeResponse(echoFree, character.name, trimLength) || '...';
             const promptUsed = JSON.stringify({
-                messages: built.messages,
+                messages: promptMessages,
                 breakdown: built.breakdown,
                 model: selectedModel,
                 contextLimit: built.numCtx,

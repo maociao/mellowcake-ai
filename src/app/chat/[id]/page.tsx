@@ -896,17 +896,21 @@ export default function ChatPage() {
         }
     };
 
-    const sendMessage = async () => {
-        if (!input.trim() || isLoading || !currentSessionId) return;
+    // pass = true sends no message of your own: the character takes another turn.
+    const sendMessage = async (pass: boolean = false) => {
+        if (isLoading || !currentSessionId) return;
+        if (pass ? messages.length === 0 : !input.trim()) return;
 
         const currentPersona = personas.find(p => p.id === selectedPersonaId);
         const userMessage: Message = {
             role: 'user',
-            content: input,
+            content: pass ? '' : input,
             name: currentPersona?.name || 'User'
         };
-        setMessages(prev => [...prev, userMessage]);
-        setInput('');
+        if (!pass) {
+            setMessages(prev => [...prev, userMessage]);
+            setInput('');
+        }
         setIsLoading(true);
 
         try {
@@ -920,6 +924,7 @@ export default function ChatPage() {
                 body: JSON.stringify({
                     sessionId: currentSessionId,
                     content: userMessage.content,
+                    pass,
                     model: null, // Let server decide or use default
                     personaId: selectedPersonaId,
                     lorebooks: selectedLorebooks,
@@ -2419,7 +2424,8 @@ export default function ChatPage() {
                         onKeyDown={(e) => {
                             if (e.key === 'Enter' && !e.shiftKey) {
                                 e.preventDefault();
-                                sendMessage();
+                                // Enter never passes the turn; that needs the button, so it can't happen by accident.
+                                if (input.trim()) sendMessage();
                             }
                         }}
                         placeholder="Type a message..."
@@ -2446,13 +2452,20 @@ export default function ChatPage() {
                             )}
                         </div>
                         <button
-                            onClick={sendMessage}
-                            disabled={isLoading || !input.trim()}
-                            className="p-2 bg-blue-600 rounded-full text-white disabled:opacity-50 disabled:cursor-not-allowed hover:bg-blue-500 transition-colors"
+                            onClick={() => sendMessage(!input.trim())}
+                            disabled={isLoading || (!input.trim() && messages.length === 0)}
+                            title={input.trim() ? 'Send' : `Pass your turn (let ${character?.name || 'them'} continue)`}
+                            className={`p-2 rounded-full text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${input.trim() ? 'bg-blue-600 hover:bg-blue-500' : 'bg-gray-600 hover:bg-gray-500'}`}
                         >
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-5 h-5">
-                                <path d="M3.478 2.405a.75.75 0 00-.926.94l2.432 7.905H13.5a.75.75 0 010 1.5H4.984l-2.432 7.905a.75.75 0 00.926.94 60.519 60.519 0 0018.445-8.986.75.75 0 000-1.218A60.517 60.517 0 003.478 2.405z" />
-                            </svg>
+                            {input.trim() ? (
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-5 h-5">
+                                    <path d="M3.478 2.405a.75.75 0 00-.926.94l2.432 7.905H13.5a.75.75 0 010 1.5H4.984l-2.432 7.905a.75.75 0 00.926.94 60.519 60.519 0 0018.445-8.986.75.75 0 000-1.218A60.517 60.517 0 003.478 2.405z" />
+                                </svg>
+                            ) : (
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-5 h-5">
+                                    <path d="M5.055 7.06C3.805 6.347 2.25 7.25 2.25 8.69v6.62c0 1.44 1.555 2.343 2.805 1.628L12 12.97v2.34c0 1.44 1.555 2.343 2.805 1.628l5.79-3.308c1.26-.72 1.26-2.536 0-3.256l-5.79-3.308C13.555 6.346 12 7.25 12 8.69v2.34L5.055 7.06z" />
+                                </svg>
+                            )}
                         </button>
                     </div>
                 </div>

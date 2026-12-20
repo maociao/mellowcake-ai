@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { chatService } from '@/services/chat-service';
 import { characterService } from '@/services/character-service';
 import { personaService } from '@/services/persona-service';
-import { llmService, type GenerationStats } from '@/services/llm-service';
-import { prepareContext, finalizeResponse, runMaintenance, ndjsonResponse, resolveLorebookNames, effectiveOptions } from '@/services/chat-pipeline';
+import { type GenerationStats } from '@/services/llm-service';
+import { prepareContext, finalizeResponse, removeEchoedSentences, streamReply, runMaintenance, ndjsonResponse, resolveLorebookNames, effectiveOptions } from '@/services/chat-pipeline';
 import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
@@ -14,7 +14,10 @@ export async function POST(request: NextRequest) {
         const { sessionId, content, model, personaId, lorebooks, options, trimLength } = body;
         const wantsStream = body.stream !== false;
 
-        if (!sessionId || !content) {
+        // Pass turn: no user message; the character continues from its own last message.
+        const passTurn = body.pass === true;
+
+        if (!sessionId || (!content && !passTurn)) {
             return new NextResponse('Missing sessionId or content', { status: 400 });
         }
 
@@ -34,14 +37,17 @@ export async function POST(request: NextRequest) {
         const persona = activePersonaId ? (await personaService.getById(activePersonaId)) || null : null;
         const userName = persona?.name || 'User';
 
-        const [userMsg] = await chatService.addMessage(sessionId, 'user', content, undefined, userName);
+        const userMsg = passTurn ? null : (await chatService.addMessage(sessionId, 'user', content, undefined, userName))[0];
         const history = await chatService.getMessages(sessionId);
+        if (passTurn && history.length === 0) {
+            return new NextResponse('Nothing to continue from', { status: 400 });
+        }
         logger.endTimer('preprocessing');
 
         const llmOptions = effectiveOptions(session, options);
 
         const generate = async (emit: (event: Record<string, unknown>) => void) => {
-            emit({ type: 'user', message: userMsg });
+            if (userMsg) emit({ type: 'user', message: userMsg });
 
             const built = await prepareContext({
                 mode: 'chat',
@@ -55,26 +61,24 @@ export async function POST(request: NextRequest) {
                 logger,
             });
 
-            Logger.info(`[Chat API] Generating with ${selectedModel} (~${built.estimatedTokens} prompt tokens, ${built.memoryCount} memories)`);
+            Logger.info(`[Chat API] ${passTurn ? 'Continuing' : 'Generating'} with ${selectedModel} (~${built.estimatedTokens} prompt tokens, ${built.memoryCount} memories; temperature ${llmOptions.temperature ?? 'default'}, top_p ${llmOptions.top_p ?? 'default'}, top_k ${llmOptions.top_k ?? 'default'}, min_p ${llmOptions.min_p ?? 'default'})`);
             logger.startTimer('llm_generation');
             const stats: GenerationStats = {};
-            let raw = '';
             const params = { ...llmOptions, num_ctx: built.numCtx, stop: [`\n${userName}:`] };
-            for await (const delta of llmService.chatStream(selectedModel, built.messages, params, stats)) {
-                raw += delta;
-                emit({ type: 'token', text: delta });
-            }
+            const { raw, messages: promptMessages } = await streamReply(selectedModel, built, params, stats, emit);
             logger.endTimer('llm_generation');
-            Logger.llm('chat', { messages: built.messages, response: raw, model: selectedModel, stats });
+            Logger.llm(passTurn ? 'chat-pass' : 'chat', { messages: promptMessages, response: raw, model: selectedModel, stats });
 
             if (stats.promptTokens && stats.promptTokens >= built.numCtx - 8) {
                 Logger.warn(`[Chat API] Prompt filled the whole context window (${stats.promptTokens} tokens) - it was probably truncated. Raise OLLAMA_NUM_CTX.`);
             }
 
             logger.startTimer('postprocessing');
-            const responseContent = finalizeResponse(raw, character.name, trimLength) || '...';
+            const previous = history[history.length - 1];
+            const echoFree = previous?.role === 'assistant' ? removeEchoedSentences(raw, previous.content) : raw;
+            const responseContent = finalizeResponse(echoFree, character.name, trimLength) || '...';
             const promptUsed = JSON.stringify({
-                messages: built.messages,
+                messages: promptMessages,
                 breakdown: built.breakdown,
                 model: selectedModel,
                 contextLimit: built.numCtx,

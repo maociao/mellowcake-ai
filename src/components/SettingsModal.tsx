@@ -189,18 +189,18 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                 <label className="text-sm font-medium text-gray-300">Min P</label>
                                 <HelpTooltip text="Sets a minimum probability threshold relative to the most likely token. Helps remove nonsensical options." />
                             </div>
-                            <span className="text-sm text-blue-400">{settings.min_p}</span>
+                            <span className="text-sm text-blue-400">{Math.min(settings.min_p, 0.3)}</span>
                         </div>
                         <input
                             type="range"
                             min="0.0"
-                            max="1.0"
+                            max="0.3"
                             step="0.01"
-                            value={settings.min_p}
+                            value={Math.min(settings.min_p, 0.3)}
                             onChange={(e) => settings.updateSettings({ min_p: parseFloat(e.target.value) })}
                             className="w-full"
                         />
-                        <p className="text-xs text-gray-500 mt-1">Minimum probability threshold.</p>
+                        <p className="text-xs text-gray-500 mt-1">Minimum probability threshold. Capped at 0.3: higher values make every regeneration come out nearly the same.</p>
                     </div>
 
                     {/* Num Predict */}
