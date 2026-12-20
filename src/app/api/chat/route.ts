@@ -16,6 +16,8 @@ export async function POST(request: NextRequest) {
 
         // Pass turn: no user message; the character continues from its own last message.
         const passTurn = body.pass === true;
+        // Voice call: short spoken replies, no pictures.
+        const callMode = body.callMode === true;
 
         if (!sessionId || (!content && !passTurn)) {
             return new NextResponse('Missing sessionId or content', { status: 400 });
@@ -45,6 +47,8 @@ export async function POST(request: NextRequest) {
         logger.endTimer('preprocessing');
 
         const llmOptions = effectiveOptions(session, options);
+        // Spoken replies are short; a low limit also keeps a rambling reply from holding up the call.
+        if (callMode) llmOptions.num_predict = Math.min(llmOptions.num_predict || 120, 120);
 
         const generate = async (emit: (event: Record<string, unknown>) => void) => {
             if (userMsg) emit({ type: 'user', message: userMsg });
@@ -58,6 +62,7 @@ export async function POST(request: NextRequest) {
                 lorebookNames: resolveLorebookNames(lorebooks, session, character),
                 numPredict: llmOptions.num_predict || 200,
                 model: selectedModel,
+                callMode,
                 logger,
             });
 
@@ -76,7 +81,9 @@ export async function POST(request: NextRequest) {
             logger.startTimer('postprocessing');
             const previous = history[history.length - 1];
             const echoFree = previous?.role === 'assistant' ? removeEchoedSentences(raw, previous.content) : raw;
-            const responseContent = finalizeResponse(echoFree, character.name, trimLength) || '...';
+            // A call has no pictures: drop an image tag if the model wrote one anyway.
+            const spoken = callMode ? echoFree.replace(/\[GENERATE_IMAGE:[^\]]*\]?/g, '') : echoFree;
+            const responseContent = finalizeResponse(spoken, character.name, trimLength) || '...';
             const promptUsed = JSON.stringify({
                 messages: promptMessages,
                 breakdown: built.breakdown,
