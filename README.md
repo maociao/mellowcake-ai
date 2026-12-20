@@ -16,11 +16,12 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 - **Character Chat**: Interactive chat with AI characters using **Ollama** as the backend.
 - **Persistent Memory**: A layered memory system so characters stay consistent over months:
   - **Relationship profile** – always-in-context notes about you and the relationship, updated automatically and editable in the character's Memories tab.
-  - **Diary** – the character writes a short entry after each conversation; recent entries are part of every prompt.
+  - **Diary** – the character writes a short entry about each conversation; recent entries are part of every prompt. Entries are written by an hourly check once a conversation of at least six messages has been quiet for three hours, so they do not appear right away.
   - **Fact recall** – **Hindsight**, a graph-based memory engine, supplies the few most relevant memories each turn.
   - **Verbatim recall** – full-text search quotes matching moments from old chats. Messages are never deleted; older ones are folded into a rolling summary.
   - **Time awareness** – the character knows today's date and how long it has been since you last talked.
 - **Streaming Replies**: Responses appear as they are generated.
+- **Pass Your Turn**: With the message box empty, the send button becomes a pass button and the character continues by itself, picking up where its last message stopped. The continuation is an ordinary message, so regenerate, swipes and voice work on it.
 - **Any Ollama Model**: Prompts are sent as chat messages, so the model's own template is applied (Llama 3, Mistral, ChatML, Gemma...).
 - **Dynamic Personas**: Create and manage user personas that can be linked to specific characters for tailored interactions.
 - **Lorebook System**: Advanced world-building with "Lore" entries that can be injected into prompts based on context.
@@ -173,6 +174,8 @@ cd tts_service
 ```
 
 **Note:** The setup script installs PyTorch with ROCm support (AMD). If you are using NVIDIA, change the torch installation command in `tts_service/setup.sh` to use the appropriate CUDA version.
+
+**Blank audio on AMD GPUs:** with ROCm, F5-TTS returns invalid (NaN) audio for certain clip lengths, which plays as silence. The service detects this and retries with the speed changed by a few percent, which changes the length; such a clip takes longer to generate but is not silent. The app never caches a blank clip and regenerates any it finds in `public/audio-cache`.
 
 ## Running the Application
 
