@@ -6,6 +6,7 @@ import traceback
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+import numpy as np
 import torch
 import uvicorn
 
@@ -38,6 +39,21 @@ OUTPUT_DIR = "outputs"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
+# Speed multipliers for the first try and the retries.
+SPEED_FACTORS = [1.0, 1.02, 0.98, 1.04]
+MAX_ATTEMPTS = len(SPEED_FACTORS)
+
+def audio_problem(wav):
+    """Returns a description if the generated audio is unusable, otherwise None."""
+    samples = np.asarray(wav, dtype=np.float32).reshape(-1)
+    if samples.size == 0:
+        return "no samples"
+    if not np.isfinite(samples).all():
+        return "contains NaN or infinite values"
+    if float(np.abs(samples).max()) < 1e-4:
+        return "silent"
+    return None
+
 @app.on_event("startup")
 async def startup_event():
     load_model()
@@ -65,14 +81,32 @@ async def generate_tts(
         print(f"Reference text: {reference_text}")
         print(f"Speed: {speed}")
 
-        # Infer
-        wav, sr, spec = tts.infer(
-            ref_file=ref_path,
-            ref_text=reference_text,
-            gen_text=text,
-            file_wave=out_path,
-            speed=speed,
-        )
+        # Infer. On this GPU the model returns audio made entirely of invalid numbers (NaN) for
+        # certain clip lengths; it is saved as a flat signal and plays as silence. The failure
+        # depends on the length, not on chance, so a retry at the same speed fails again. Each
+        # retry therefore changes the speed by a few percent, which changes the length.
+        problem = None
+        for attempt, factor in enumerate(SPEED_FACTORS, start=1):
+            wav, sr, spec = tts.infer(
+                ref_file=ref_path,
+                ref_text=reference_text,
+                gen_text=text,
+                file_wave=out_path,
+                speed=speed * factor,
+            )
+            problem = audio_problem(wav)
+            if problem is None:
+                if attempt > 1:
+                    print(f"Attempt {attempt} succeeded at speed {speed * factor:.3f}")
+                break
+            print(f"Blank audio on attempt {attempt}/{MAX_ATTEMPTS} (speed {speed * factor:.3f}): {problem}")
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        if problem is not None:
+            if os.path.exists(out_path):
+                os.remove(out_path)
+            raise RuntimeError(f"TTS produced blank audio {MAX_ATTEMPTS} times in a row ({problem})")
 
         return FileResponse(out_path, media_type="audio/wav", filename="generated.wav")
 

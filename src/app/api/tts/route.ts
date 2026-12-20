@@ -6,6 +6,23 @@ import path from 'path';
 import fs from 'fs';
 import { Logger } from '@/lib/logger';
 
+/**
+ * F5-TTS occasionally produces audio made of invalid numbers, which is saved as one constant
+ * value and plays as silence. True for a 16-bit PCM WAV whose samples are all identical.
+ */
+function isBlankWav(buf: Buffer): boolean {
+    const dataAt = buf.indexOf('data', 12, 'ascii');
+    const start = dataAt === -1 ? 44 : dataAt + 8;
+    const count = Math.floor((buf.length - start) / 2);
+    if (count < 2) return true;
+    const first = buf.readInt16LE(start);
+    const step = Math.max(1, Math.floor(count / 20000));
+    for (let i = step; i < count; i += step) {
+        if (buf.readInt16LE(start + i * 2) !== first) return false;
+    }
+    return true;
+}
+
 export async function POST(request: NextRequest) {
     try {
         const { text, characterId, messageId, swipeIndex = 0, regenerate = false } = await request.json();
@@ -32,11 +49,15 @@ export async function POST(request: NextRequest) {
                     if (cachePath) {
                         const fullPath = path.join(process.cwd(), 'public', cachePath);
                         if (fs.existsSync(fullPath)) {
-                            Logger.debug(`[TTS API] Serving from cache (index ${swipeIndex}): ${cachePath}`);
                             const fileBuffer = fs.readFileSync(fullPath);
-                            return new NextResponse(fileBuffer, {
-                                headers: { 'Content-Type': 'audio/wav' }
-                            });
+                            if (isBlankWav(fileBuffer)) {
+                                Logger.warn(`[TTS API] Cached audio ${cachePath} is blank, regenerating...`);
+                            } else {
+                                Logger.debug(`[TTS API] Serving from cache (index ${swipeIndex}): ${cachePath}`);
+                                return new NextResponse(fileBuffer, {
+                                    headers: { 'Content-Type': 'audio/wav' }
+                                });
+                            }
                         } else {
                             Logger.warn(`[TTS API] Cache file missing at ${fullPath}, regenerating...`);
                         }
@@ -146,6 +167,9 @@ export async function POST(request: NextRequest) {
         }
 
         const audioBuffer = await response.arrayBuffer();
+        if (isBlankWav(Buffer.from(audioBuffer))) {
+            throw new Error('TTS service returned blank audio');
+        }
 
         // --- Save to Cache ---
         try {
