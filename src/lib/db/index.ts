@@ -28,6 +28,7 @@ function ensureSchema() {
     addColumn('chat_sessions', 'summarized_up_to_message_id', 'integer');
     addColumn('chat_sessions', 'last_retained_message_id', 'integer');
     addColumn('chat_sessions', 'last_diary_message_id', 'integer');
+    addColumn('chat_messages', 'via_call', 'integer DEFAULT 0');
 
     sqlite.exec(`
         CREATE TABLE IF NOT EXISTS relationship_profiles (

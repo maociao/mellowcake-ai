@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
         const persona = activePersonaId ? (await personaService.getById(activePersonaId)) || null : null;
         const userName = persona?.name || 'User';
 
-        const userMsg = passTurn ? null : (await chatService.addMessage(sessionId, 'user', content, undefined, userName))[0];
+        const userMsg = passTurn ? null : (await chatService.addMessage(sessionId, 'user', content, undefined, userName, callMode))[0];
         const history = await chatService.getMessages(sessionId);
         if (passTurn && history.length === 0) {
             return new NextResponse('Nothing to continue from', { status: 400 });
@@ -49,7 +49,7 @@ export async function POST(request: NextRequest) {
 
         const llmOptions = effectiveOptions(session, options);
         // Spoken replies are short; a low limit also keeps a rambling reply from holding up the call.
-        if (callMode) llmOptions.num_predict = Math.min(llmOptions.num_predict || 160, 160);
+        if (callMode) llmOptions.num_predict = Math.min(llmOptions.num_predict || 200, 200);
 
         const generate = async (emit: (event: Record<string, unknown>) => void) => {
             if (userMsg) emit({ type: 'user', message: userMsg });
@@ -82,7 +82,7 @@ export async function POST(request: NextRequest) {
             logger.startTimer('postprocessing');
             const previous = history[history.length - 1];
             const echoFree = previous?.role === 'assistant' ? removeEchoedSentences(raw, previous.content) : raw;
-            // A call is speech only: drop actions and image tags the model wrote anyway, and an unfinished last sentence.
+            // A call has no pictures, and a reply that hit the length limit must not stop mid-sentence.
             const spoken = callMode ? callReply(echoFree) : echoFree;
             const responseContent = finalizeResponse(spoken, character.name, trimLength) || '...';
             const promptUsed = JSON.stringify({
@@ -92,7 +92,7 @@ export async function POST(request: NextRequest) {
                 contextLimit: built.numCtx,
                 promptTokens: stats.promptTokens,
             });
-            const [assistantMsg] = await chatService.addMessage(sessionId, 'assistant', responseContent, promptUsed, character.name);
+            const [assistantMsg] = await chatService.addMessage(sessionId, 'assistant', responseContent, promptUsed, character.name, callMode);
             logger.endTimer('postprocessing');
             logger.endTimer('total');
             logger.flush();

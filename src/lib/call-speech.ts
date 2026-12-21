@@ -52,13 +52,16 @@ export function nextSpeechChunk(speakable: string, from: number, first: boolean)
 }
 
 /**
- * The reply as it is saved after a call turn: spoken words only, ending on a finished sentence.
- * A reply that ran into the length limit loses its unfinished last sentence instead of stopping mid-word.
+ * The reply as it is saved after a call turn. Actions and narration stay (they belong to the
+ * chat history even though they are not spoken); image tags go, and a reply that ran into the
+ * length limit loses its unfinished last sentence or action instead of stopping mid-word.
  */
 export function callReply(raw: string): string {
-    const text = speakableText(raw, true).trim();
-    if (/[.!?…]["')\]]*$/.test(text)) return text;
+    let text = (raw || '').replace(/\[GENERATE_IMAGE:[^\]]*\]?/g, '').trim();
+    // An action that was opened but never closed is unfinished.
+    if ((text.match(/\*/g) || []).length % 2 !== 0) text = text.slice(0, text.lastIndexOf('*')).trimEnd();
+    if (!text || /[.!?…*"')\]]$/.test(text)) return text;
     let end = -1;
-    for (const match of text.matchAll(/[.!?…]+["')\]]*(?=\s)/g)) end = match.index + match[0].length;
+    for (const match of text.matchAll(/(?:[.!?…]+["')\]]*|\*)(?=\s)/g)) end = match.index + match[0].length;
     return end > 0 ? text.slice(0, end) : text;
 }

@@ -98,7 +98,7 @@ Task: Write an engaging opening message to start this conversation. Be true to y
             .orderBy(desc(chatSessions.updatedAt));
     },
 
-    async addMessage(sessionId: number, role: 'user' | 'assistant' | 'system', content: string, promptUsed?: string, name?: string) {
+    async addMessage(sessionId: number, role: 'user' | 'assistant' | 'system', content: string, promptUsed?: string, name?: string, viaCall = false) {
         // Update session timestamp & increment user turn count
         const updateData: any = { updatedAt: new Date().toISOString() };
 
@@ -116,6 +116,7 @@ Task: Write an engaging opening message to start this conversation. Be true to y
             content,
             promptUsed,
             name,
+            viaCall,
             swipes: JSON.stringify([content]),
             currentIndex: 0,
         }).returning();

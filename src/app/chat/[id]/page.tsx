@@ -28,6 +28,7 @@ interface Message {
     currentIndex?: number;
     audioPaths?: string; // JSON string array of paths
     streaming?: boolean; // Placeholder while the reply is still being generated
+    viaCall?: boolean; // Said during a voice call
 }
 
 interface CharacterDetails {
@@ -2216,7 +2217,7 @@ export default function ChatPage() {
                                 className={`max-w-[80%] rounded-2xl relative group ${msg.role === 'user'
                                     ? 'bg-blue-600 text-white rounded-br-none px-3 pb-3 pt-10'
                                     : 'bg-gray-700 text-gray-100 rounded-bl-none px-3 pb-3 pt-10'
-                                    }`}
+                                    } ${msg.viaCall ? 'ring-1 ring-emerald-400/70' : ''}`}
                             >
                                 <div className="whitespace-pre-wrap">
                                     {/* Spacer for controls on mobile to prevent overlap */}
@@ -2226,6 +2227,15 @@ export default function ChatPage() {
                                     />
                                     {formatMessage(msg.content, msg)}
                                 </div>
+
+                                {msg.viaCall && (
+                                    <div className="mt-1 flex items-center gap-1 text-[10px] text-white/60" title="Said during a voice call">
+                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-3 h-3" aria-hidden="true">
+                                            <path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25c1.1.37 2.3.57 3.6.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.3.2 2.5.57 3.6a1 1 0 0 1-.25 1z" />
+                                        </svg>
+                                        <span>Voice call</span>
+                                    </div>
+                                )}
 
                                 {/* Log Button */}
                                 {msg.promptUsed && (

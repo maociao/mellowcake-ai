@@ -80,6 +80,7 @@ export const chatMessages = sqliteTable('chat_messages', {
     swipes: text('swipes'), // JSON string array of alternative contents
     currentIndex: integer('current_index').default(0),
     audioPaths: text('audio_paths'), // JSON string array of cached audio paths corresponding to swipes
+    viaCall: integer('via_call', { mode: 'boolean' }).default(false), // Said during a voice call
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 });
 
