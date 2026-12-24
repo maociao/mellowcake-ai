@@ -10,6 +10,8 @@ interface LLMSettings {
     trimLength: number;
     defaultShortTemperature: number;
     defaultLongTemperature: number;
+    /** Call mode: seconds of silence before what you said is sent. */
+    callSilenceSeconds: number;
 }
 
 interface SettingsState extends LLMSettings {
@@ -26,6 +28,7 @@ const DEFAULT_SETTINGS: LLMSettings = {
     trimLength: 800, // Characters, roughly 200 tokens
     defaultShortTemperature: 0.7,
     defaultLongTemperature: 1.12,
+    callSilenceSeconds: 5,
 };
 
 export const useSettingsStore = create<SettingsState>()(

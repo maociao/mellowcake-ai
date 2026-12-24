@@ -6,6 +6,7 @@ import traceback
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+import time
 import numpy as np
 import torch
 import uvicorn
@@ -64,6 +65,7 @@ async def generate_tts(
     reference_audio: UploadFile = File(...),
     reference_text: str = Form(""),
     speed: float = Form(1.0),
+    nfe_step: int = Form(32),
 ):
     try:
         # Save reference audio
@@ -79,7 +81,7 @@ async def generate_tts(
         print(f"Generating TTS for text: {text[:50]}...")
         print(f"Reference audio: {ref_path}")
         print(f"Reference text: {reference_text}")
-        print(f"Speed: {speed}")
+        print(f"Speed: {speed}, steps: {nfe_step}")
 
         # Infer. On this GPU the model returns audio made entirely of invalid numbers (NaN) for
         # certain clip lengths; it is saved as a flat signal and plays as silence. The failure
@@ -93,6 +95,9 @@ async def generate_tts(
                 gen_text=text,
                 file_wave=out_path,
                 speed=speed * factor,
+                # Sampling steps: generation time is proportional to this. 32 is the model's
+                # default; call mode asks for fewer to answer faster.
+                nfe_step=max(4, min(nfe_step, 64)),
             )
             problem = audio_problem(wav)
             if problem is None:
@@ -114,6 +119,55 @@ async def generate_tts(
         print(f"Error generating TTS: {e}")
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
+
+# --- Speech to text (call mode) ---
+# Whisper runs on the CPU so it takes no GPU memory away from the chat and voice models.
+# It is loaded on first use. Fetch the model beforehand with ./download_whisper.sh.
+WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small.en")
+WHISPER_THREADS = int(os.environ.get("WHISPER_THREADS", "8"))
+stt = None
+
+def load_stt():
+    global stt
+    if stt is None:
+        from faster_whisper import WhisperModel
+        # Prefer the copy fetched by download_whisper.sh; otherwise faster-whisper downloads it.
+        local_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", f"faster-whisper-{WHISPER_MODEL}")
+        source = local_dir if os.path.exists(os.path.join(local_dir, "model.bin")) else WHISPER_MODEL
+        print(f"Loading Whisper model {source} on CPU...")
+        stt = WhisperModel(source, device="cpu", compute_type="int8", cpu_threads=WHISPER_THREADS)
+        print("Whisper model loaded.")
+    return stt
+
+@app.post("/transcribe")
+def transcribe(audio: UploadFile = File(...), language: str = Form("")):
+    """Returns the words spoken in an audio clip (any format ffmpeg can read)."""
+    path = os.path.join(UPLOAD_DIR, f"stt_{uuid.uuid4()}")
+    try:
+        with open(path, "wb") as buffer:
+            shutil.copyfileobj(audio.file, buffer)
+        model = load_stt()
+        started = time.time()
+        # English-only models take no language; others detect it unless one is given.
+        lang = None if WHISPER_MODEL.endswith(".en") else (language or None)
+        segments, info = model.transcribe(
+            path,
+            language=lang,
+            beam_size=5,
+            vad_filter=True,                    # skip silence, which Whisper otherwise "hears" words in
+            condition_on_previous_text=False,
+        )
+        text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.6).strip()
+        elapsed = time.time() - started
+        print(f"Transcribed {info.duration:.1f}s of audio in {elapsed:.1f}s: {text[:80]}")
+        return {"text": text, "duration": info.duration, "seconds": elapsed}
+    except Exception as e:
+        print(f"Error transcribing: {e}")
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)

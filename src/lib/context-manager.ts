@@ -43,6 +43,8 @@ export interface BuildContextInput {
     numPredict: number;
     /** How to prompt when the history ends on the character's own message. Default 'continue'. */
     passStyle?: 'continue' | 'nudge';
+    /** Voice call: replies are spoken aloud, so they must be short and contain speech only. */
+    callMode?: boolean;
     now?: Date;
 }
 
@@ -213,7 +215,8 @@ export const contextManager = {
             }
         }
 
-        if (mode === 'chat') sys.push(`\n${IMAGE_GEN_INSTRUCTION}`);
+        // No pictures during a voice call.
+        if (mode === 'chat' && !input.callMode) sys.push(`\n${IMAGE_GEN_INSTRUCTION}`);
 
         const summary = (input.summary || '').trim();
         if (summary) {
@@ -264,6 +267,9 @@ export const contextManager = {
         const nudge = passTurn && input.passStyle === 'nudge';
         if (nudge) {
             turn.push(`\n${userName} gave no reply. Write what ${charName} says or does next. Mention the silence briefly at most, then move things forward. Never repeat sentences from ${charName}'s earlier messages, and do not speak or act for ${userName}. ${styleLine}`);
+        } else if (input.callMode && mode === 'chat') {
+            // Placed here, late in the prompt, so it outweighs the written style of the history.
+            turn.push(`\n${charName} and ${userName} are now talking on a live voice call. ${userName} hears only what ${charName} says out loud; actions and narration written between asterisks are not heard. Keep it conversational: one to three short, natural spoken sentences, with at most one brief action between asterisks. Everything ${userName} needs to know must be in the spoken words. No emojis, no markdown, no lists. ${userName}'s words come from speech recognition and may contain small mistakes; go by what was most likely meant.`);
         } else {
             turn.push(`\nContinue the conversation as ${selfName}. ${styleLine}`);
         }
@@ -338,6 +344,14 @@ export const contextManager = {
                 insertAt = i;
                 break;
             }
+        }
+        // Call mode: a character card written in *action* style pulls hard towards narration, so the
+        // reminder is repeated right where the model starts writing. Prompt only, never saved.
+        if (input.callMode && mode === 'chat' && !passTurn && out[insertAt]) {
+            out[insertAt] = {
+                ...out[insertAt],
+                content: `${out[insertAt].content}\n\n(Voice call. Keep ${charName}'s reply short: one to three spoken sentences, at most one brief action between asterisks, then stop.)`,
+            };
         }
         out.splice(insertAt, 0, { role: 'system', content: turnContent });
         messages.push(...out);

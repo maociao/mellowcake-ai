@@ -21,6 +21,11 @@ export const CONFIG = {
     // many seconds, so the helper model never evicts the chat model mid-conversation. 0 = run at once.
     MAINTENANCE_IDLE_SECONDS: Math.max(0, parseInt(process.env.MAINTENANCE_IDLE_SECONDS || '120', 10) || 0),
     OLLAMA_KEEP_ALIVE: process.env.OLLAMA_KEEP_ALIVE || '30m',
+    TTS_URL: process.env.TTS_URL || 'http://localhost:8000',
+    // Speech to text for call mode; served by the TTS service unless pointed elsewhere.
+    STT_URL: process.env.STT_URL || process.env.TTS_URL || 'http://localhost:8000',
+    // Voice sampling steps during a call (normal playback uses 32). Fewer is faster.
+    CALL_TTS_STEPS: Math.max(4, parseInt(process.env.CALL_TTS_STEPS || '16', 10) || 16),
     COMFY_URL: process.env.COMFY_URL || 'http://127.0.0.1:8188',
     // Unload ComfyUI's models from VRAM after each generation so the chat model keeps the GPU.
     COMFY_FREE_AFTER_GENERATION: process.env.COMFY_FREE_AFTER_GENERATION !== 'false',

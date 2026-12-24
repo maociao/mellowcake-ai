@@ -7,6 +7,7 @@ import { prepareContext, finalizeResponse, removeEchoedSentences, streamReply, r
 import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
+import { callReply } from '@/lib/call-speech';
 
 export async function POST(request: NextRequest) {
     try {
@@ -16,6 +17,8 @@ export async function POST(request: NextRequest) {
 
         // Pass turn: no user message; the character continues from its own last message.
         const passTurn = body.pass === true;
+        // Voice call: short spoken replies, no pictures.
+        const callMode = body.callMode === true;
 
         if (!sessionId || (!content && !passTurn)) {
             return new NextResponse('Missing sessionId or content', { status: 400 });
@@ -37,7 +40,7 @@ export async function POST(request: NextRequest) {
         const persona = activePersonaId ? (await personaService.getById(activePersonaId)) || null : null;
         const userName = persona?.name || 'User';
 
-        const userMsg = passTurn ? null : (await chatService.addMessage(sessionId, 'user', content, undefined, userName))[0];
+        const userMsg = passTurn ? null : (await chatService.addMessage(sessionId, 'user', content, undefined, userName, callMode))[0];
         const history = await chatService.getMessages(sessionId);
         if (passTurn && history.length === 0) {
             return new NextResponse('Nothing to continue from', { status: 400 });
@@ -45,6 +48,8 @@ export async function POST(request: NextRequest) {
         logger.endTimer('preprocessing');
 
         const llmOptions = effectiveOptions(session, options);
+        // Spoken replies are short; a low limit also keeps a rambling reply from holding up the call.
+        if (callMode) llmOptions.num_predict = Math.min(llmOptions.num_predict || 200, 200);
 
         const generate = async (emit: (event: Record<string, unknown>) => void) => {
             if (userMsg) emit({ type: 'user', message: userMsg });
@@ -58,6 +63,7 @@ export async function POST(request: NextRequest) {
                 lorebookNames: resolveLorebookNames(lorebooks, session, character),
                 numPredict: llmOptions.num_predict || 200,
                 model: selectedModel,
+                callMode,
                 logger,
             });
 
@@ -76,7 +82,9 @@ export async function POST(request: NextRequest) {
             logger.startTimer('postprocessing');
             const previous = history[history.length - 1];
             const echoFree = previous?.role === 'assistant' ? removeEchoedSentences(raw, previous.content) : raw;
-            const responseContent = finalizeResponse(echoFree, character.name, trimLength) || '...';
+            // A call has no pictures, and a reply that hit the length limit must not stop mid-sentence.
+            const spoken = callMode ? callReply(echoFree) : echoFree;
+            const responseContent = finalizeResponse(spoken, character.name, trimLength) || '...';
             const promptUsed = JSON.stringify({
                 messages: promptMessages,
                 breakdown: built.breakdown,
@@ -84,7 +92,7 @@ export async function POST(request: NextRequest) {
                 contextLimit: built.numCtx,
                 promptTokens: stats.promptTokens,
             });
-            const [assistantMsg] = await chatService.addMessage(sessionId, 'assistant', responseContent, promptUsed, character.name);
+            const [assistantMsg] = await chatService.addMessage(sessionId, 'assistant', responseContent, promptUsed, character.name, callMode);
             logger.endTimer('postprocessing');
             logger.endTimer('total');
             logger.flush();

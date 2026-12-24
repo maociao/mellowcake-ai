@@ -26,6 +26,7 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 - **Dynamic Personas**: Create and manage user personas that can be linked to specific characters for tailored interactions.
 - **Lorebook System**: Advanced world-building with "Lore" entries that can be injected into prompts based on context.
 - **Image Generation**: Avatars and in-chat images through **ComfyUI** workflows, with an automatic face detail pass. The character can decide to send a picture on its own.
+- **Call Mode**: A hands-free voice call with a character. The phone button in the message box opens it; you talk, and after a few seconds of silence what you said is transcribed and answered aloud, sentence by sentence. Speech recognition (**Whisper**) runs on the server's CPU, so it takes no GPU memory. During a call there are no pictures, replies are short and spoken, and memory capture waits until you hang up. The call is saved in the chat, marked with a small phone label; brief actions the character writes are kept in the history but not read aloud. Needs microphone access, which browsers only allow over https (or on localhost).
 - **Text-to-Speech (TTS)**: High-quality, emotive speech generation using **F5-TTS**, optimized for AMD GPUs via **ROCm**.
 - **Video Generation**: Create and manage character videos using **ComfyUI** workflows directly from the interface.
 - **Progressive Web App (PWA)**: Installable on mobile and desktop devices with secure, persistent authentication.
@@ -148,6 +149,10 @@ COMFY_VIDEO_UNET_LOW="Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf"
 COMFY_VIDEO_VAE="wan_2.1_vae.safetensors"
 COMFY_VIDEO_CLIP="umt5_xxl_fp8_e4m3fn_scaled.safetensors"
 
+# Voice
+# TTS_URL=http://localhost:8000      # F5-TTS service (also serves speech-to-text for call mode)
+# CALL_TTS_STEPS=16                   # Voice sampling steps during a call (normal playback uses 32); fewer is faster
+
 # Logging & Debugging
 LOG_LEVEL=info
 LOG_LLM_PROMPTS=false
@@ -171,6 +176,12 @@ The TTS service runs as a separate Python application using F5-TTS.
 ```bash
 cd tts_service
 ./setup.sh
+```
+
+For call mode, also fetch the Whisper speech-to-text model (about 480 MB, once):
+
+```bash
+./download_whisper.sh
 ```
 
 **Note:** The setup script installs PyTorch with ROCm support (AMD). If you are using NVIDIA, change the torch installation command in `tts_service/setup.sh` to use the appropriate CUDA version.

@@ -11,6 +11,7 @@ import { useSettingsStore } from '@/lib/store/settings-store';
 import { Logger } from '@/lib/logger';
 import { stripImageCommands } from '@/lib/text-utils';
 import { readEventStream, visibleStreamText } from '@/lib/stream-client';
+import CallMode from '@/components/CallMode';
 import { RelationshipPanel } from '@/components/RelationshipPanel';
 import { MemoryEditor } from '@/components/MemoryEditor';
 import { VideoManager } from '@/components/VideoManager';
@@ -27,6 +28,7 @@ interface Message {
     currentIndex?: number;
     audioPaths?: string; // JSON string array of paths
     streaming?: boolean; // Placeholder while the reply is still being generated
+    viaCall?: boolean; // Said during a voice call
 }
 
 interface CharacterDetails {
@@ -103,7 +105,8 @@ export default function ChatPage() {
     const [editSessionName, setEditSessionName] = useState('');
 
     // LLM Settings
-    const { temperature, top_p, top_k, min_p, num_predict, trimLength, defaultShortTemperature, defaultLongTemperature, updateSettings } = useSettingsStore();
+    const { temperature, top_p, top_k, min_p, num_predict, trimLength, defaultShortTemperature, defaultLongTemperature, callSilenceSeconds, updateSettings } = useSettingsStore();
+    const [inCall, setInCall] = useState(false);
 
     // Settings State
     const [personas, setPersonas] = useState<Persona[]>([]);
@@ -2214,7 +2217,7 @@ export default function ChatPage() {
                                 className={`max-w-[80%] rounded-2xl relative group ${msg.role === 'user'
                                     ? 'bg-blue-600 text-white rounded-br-none px-3 pb-3 pt-10'
                                     : 'bg-gray-700 text-gray-100 rounded-bl-none px-3 pb-3 pt-10'
-                                    }`}
+                                    } ${msg.viaCall ? 'ring-1 ring-emerald-400/70' : ''}`}
                             >
                                 <div className="whitespace-pre-wrap">
                                     {/* Spacer for controls on mobile to prevent overlap */}
@@ -2224,6 +2227,15 @@ export default function ChatPage() {
                                     />
                                     {formatMessage(msg.content, msg)}
                                 </div>
+
+                                {msg.viaCall && (
+                                    <div className="mt-1 flex items-center gap-1 text-[10px] text-white/60" title="Said during a voice call">
+                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-3 h-3" aria-hidden="true">
+                                            <path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25c1.1.37 2.3.57 3.6.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.3.2 2.5.57 3.6a1 1 0 0 1-.25 1z" />
+                                        </svg>
+                                        <span>Voice call</span>
+                                    </div>
+                                )}
 
                                 {/* Log Button */}
                                 {msg.promptUsed && (
@@ -2396,6 +2408,29 @@ export default function ChatPage() {
                 <div ref={messagesEndRef} />
             </div>
 
+            {inCall && currentSessionId && character && (
+                <CallMode
+                    sessionId={currentSessionId}
+                    character={character}
+                    personaId={selectedPersonaId}
+                    lorebooks={selectedLorebooks}
+                    options={{
+                        temperature: responseStyle === 'short'
+                            ? (defaultShortTemperature !== undefined ? defaultShortTemperature : temperature)
+                            : (defaultLongTemperature !== undefined ? defaultLongTemperature : temperature),
+                        top_p,
+                        top_k,
+                        min_p,
+                    }}
+                    trimLength={trimLength}
+                    silenceSeconds={callSilenceSeconds ?? 5}
+                    onSilenceSecondsChange={seconds => updateSettings({ callSilenceSeconds: seconds })}
+                    onUserMessage={message => setMessages(prev => [...prev, message])}
+                    onAssistantMessage={message => setMessages(prev => [...prev, message])}
+                    onClose={() => setInCall(false)}
+                />
+            )}
+
             {/* Input Area */}
             <div className="p-3 bg-gray-800 border-t border-gray-700 relative">
                 <div className="flex items-end gap-2 bg-gray-900 rounded-2xl p-2 border border-gray-700 focus-within:border-blue-500 transition-colors relative">
@@ -2434,6 +2469,19 @@ export default function ChatPage() {
                     />
 
                     <div className="flex flex-col gap-2">
+                        <button
+                            onClick={() => {
+                                if (currentAudio) currentAudio.pause();
+                                setInCall(true);
+                            }}
+                            disabled={isLoading || !currentSessionId || !character}
+                            className="p-2 text-gray-400 hover:text-green-400 transition-colors rounded-full hover:bg-gray-800 disabled:opacity-50"
+                            title={`Call ${character?.name || ''} (hands-free voice)`}
+                        >
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 002.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 01-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 00-1.091-.852H4.5A2.25 2.25 0 002.25 4.5v2.25z" />
+                            </svg>
+                        </button>
                         <div className="relative">
                             <button
                                 ref={emojiButtonRef}

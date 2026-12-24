@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import path from 'path';
 import fs from 'fs';
 import { Logger } from '@/lib/logger';
+import { CONFIG } from '@/config';
 
 /**
  * F5-TTS occasionally produces audio made of invalid numbers, which is saved as one constant
@@ -25,7 +26,7 @@ function isBlankWav(buf: Buffer): boolean {
 
 export async function POST(request: NextRequest) {
     try {
-        const { text, characterId, messageId, swipeIndex = 0, regenerate = false } = await request.json();
+        const { text, characterId, messageId, swipeIndex = 0, regenerate = false, fast = false } = await request.json();
 
         if (!text || !characterId) {
             return new NextResponse('Missing text or characterId', { status: 400 });
@@ -149,13 +150,15 @@ export async function POST(request: NextRequest) {
         formData.append('text', cleanText || '...');
         formData.append('reference_text', voiceReferenceText || "The sun rises in the east."); // Default if missing
         formData.append('speed', (character.voiceSpeed || 1.0).toString());
+        // Call mode trades a little voice quality for a quicker answer.
+        if (fast) formData.append('nfe_step', String(CONFIG.CALL_TTS_STEPS));
 
         const fileBuffer = fs.readFileSync(voicePath);
         const fileBlob = new Blob([fileBuffer]);
         formData.append('reference_audio', fileBlob, path.basename(voicePath));
 
         // Call Python service
-        const response = await fetch('http://localhost:8000/generate', {
+        const response = await fetch(`${CONFIG.TTS_URL}/generate`, {
             method: 'POST',
             body: formData,
         });

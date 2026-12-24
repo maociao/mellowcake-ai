@@ -35,6 +35,8 @@ export interface PrepareInput {
     numPredict: number;
     /** Model that will generate the reply; its context limit caps the prompt budget. */
     model: string;
+    /** Voice call: short spoken replies, no image generation. */
+    callMode?: boolean;
     logger?: PerformanceLogger;
 }
 
@@ -165,6 +167,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         responseStyle: (session.responseStyle as 'short' | 'long') || 'long',
         numCtx,
         numPredict: input.numPredict,
+        callMode: input.callMode,
     };
     const built = contextManager.buildChatMessages(buildInput);
     // Pass turn: keep a second prompt ready in case plain continuation produces nothing.
