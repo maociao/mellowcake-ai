@@ -1,0 +1,250 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Logger } from '@/lib/logger';
+
+interface Look { id: number; name: string; filePath: string; createdAt: string }
+interface Clip { id: number; filePath: string; kind: string; lookId: number | null; enabled: boolean }
+interface Job { type: 'look' | 'idle'; promptId: string; name?: string; lookId?: number; startedAt: number; note?: string }
+
+interface Form { outfit: string; scene: string; pose: string; actions: Record<string, string> }
+
+const POLL_MS = 6000;
+const EMPTY_FORM: Form = { outfit: '', scene: '', pose: '', actions: {} };
+
+/**
+ * Full-body "looks" (one picture per outfit, made from the avatar) and the idle loops made from
+ * them, which play behind the call screen. Jobs in progress are remembered in the browser, so
+ * closing this dialog does not lose a result that takes many minutes to render.
+ */
+export function IdleLoopManager({ characterId }: { characterId: number }) {
+    const storageKey = `idle-jobs-${characterId}`;
+    const formKey = `idle-form-${characterId}`;
+    const [looks, setLooks] = useState<Look[]>([]);
+    const [clips, setClips] = useState<Clip[]>([]);
+    const [jobs, setJobs] = useState<Job[]>([]);
+    // What was typed is kept between generations (and visits), so a look can be retried with small changes.
+    const [form, setForm] = useState<Form>(EMPTY_FORM);
+    const [error, setError] = useState('');
+    const jobsRef = useRef<Job[]>([]);
+
+    const saveJobs = useCallback((next: Job[]) => {
+        jobsRef.current = next;
+        setJobs(next);
+        try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* private mode */ }
+    }, [storageKey]);
+
+    const refresh = useCallback(async () => {
+        try {
+            const [lookRes, videoRes] = await Promise.all([
+                fetch(`/api/looks?characterId=${characterId}`),
+                fetch(`/api/videos?characterId=${characterId}`),
+            ]);
+            if (lookRes.ok) setLooks(await lookRes.json());
+            if (videoRes.ok) setClips((await videoRes.json()).filter((v: Clip) => v.kind === 'idle'));
+        } catch (e) {
+            Logger.error('Idle loop fetch error:', e);
+        }
+    }, [characterId]);
+
+    useEffect(() => {
+        let stored: Job[] = [];
+        try { stored = JSON.parse(localStorage.getItem(storageKey) || '[]'); } catch { /* ignore */ }
+        jobsRef.current = stored;
+        setJobs(stored);
+        try { setForm({ ...EMPTY_FORM, ...JSON.parse(localStorage.getItem(formKey) || '{}') }); } catch { /* ignore */ }
+        void refresh();
+
+        const timer = setInterval(async () => {
+            if (!jobsRef.current.length) return;
+            let changed = false;
+            const remaining: Job[] = [];
+            for (const job of jobsRef.current) {
+                try {
+                    const query = new URLSearchParams({ promptId: job.promptId, characterId: String(characterId) });
+                    if (job.type === 'look') query.set('name', job.name || '');
+                    else { query.set('kind', 'idle'); query.set('lookId', String(job.lookId)); }
+                    const res = await fetch(`/api/${job.type === 'look' ? 'looks' : 'videos'}/status?${query}`);
+                    const data = await res.json();
+                    if (data.status === 'completed') { changed = true; continue; }
+                    if (data.status === 'failed' || data.status === 'unknown') {
+                        changed = true;
+                        setError(`${job.type === 'look' ? 'Look' : 'Idle loop'} failed: ${data.error || 'the job is no longer in the ComfyUI queue'}`);
+                        continue;
+                    }
+                } catch (e) {
+                    Logger.error('Idle loop polling error', e);
+                }
+                remaining.push(job);
+            }
+            if (changed) {
+                saveJobs(remaining);
+                void refresh();
+            }
+        }, POLL_MS);
+        return () => clearInterval(timer);
+    }, [characterId, storageKey, formKey, refresh, saveJobs]);
+
+    const start = async (url: string, body: object, job: Omit<Job, 'promptId' | 'startedAt'>) => {
+        setError('');
+        try {
+            const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to start');
+            saveJobs([...jobsRef.current, { ...job, promptId: data.promptId, startedAt: Date.now() }]);
+        } catch (e: any) {
+            setError(e.message);
+        }
+    };
+
+    const updateForm = (patch: Partial<Form>) => {
+        setForm(prev => {
+            const next = { ...prev, ...patch };
+            try { localStorage.setItem(formKey, JSON.stringify(next)); } catch { /* private mode */ }
+            return next;
+        });
+    };
+
+    const createLook = () => {
+        const { outfit, scene, pose } = form;
+        const name = [outfit.trim() || 'Same outfit as the avatar', pose.trim()].filter(Boolean).join(' · ');
+        void start('/api/looks', { characterId, outfit, scene, pose }, { type: 'look', name });
+    };
+
+    const createLoop = (look: Look) => {
+        const action = (form.actions[look.id] || '').trim();
+        void start(
+            '/api/videos/generate',
+            { characterId, kind: 'idle', lookId: look.id, action },
+            { type: 'idle', lookId: look.id, name: action || look.name },
+        );
+    };
+
+    const toggleClip = async (clip: Clip) => {
+        await fetch(`/api/videos/${clip.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: !clip.enabled }),
+        });
+        void refresh();
+    };
+
+    const remove = async (url: string, question: string) => {
+        if (!confirm(question)) return;
+        await fetch(url, { method: 'DELETE' });
+        void refresh();
+    };
+
+    const minutes = (job: Job) => Math.max(0, Math.round((Date.now() - job.startedAt) / 60000));
+    const busyLook = (lookId: number) => jobs.some(j => j.type === 'idle' && j.lookId === lookId);
+
+    return (
+        <div className="bg-gray-700 p-4 rounded space-y-4">
+            <div>
+                <h4 className="font-bold">Call backgrounds</h4>
+                <p className="text-xs text-gray-400 mt-1">
+                    A look is a full-body picture made from the avatar. Idle loops made from a look play behind the call screen.
+                    During a call, the loops switched on for one look are played in turn.
+                </p>
+            </div>
+
+            <div className="bg-gray-800 p-3 rounded space-y-2">
+                <input
+                    value={form.outfit}
+                    onChange={e => updateForm({ outfit: e.target.value })}
+                    placeholder="Outfit (optional), e.g. white blouse, dark pencil skirt, black heels"
+                    className="w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-sm"
+                />
+                <input
+                    value={form.scene}
+                    onChange={e => updateForm({ scene: e.target.value })}
+                    placeholder="Place (optional), e.g. a cosy living room in the evening"
+                    className="w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-sm"
+                />
+                <input
+                    value={form.pose}
+                    onChange={e => updateForm({ pose: e.target.value })}
+                    placeholder="Pose (optional), e.g. one hand on the hip, leaning against the wall"
+                    className="w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-sm"
+                />
+                <button onClick={createLook} className="px-4 py-2 rounded text-white text-sm bg-purple-600 hover:bg-purple-500">
+                    Create look
+                </button>
+            </div>
+
+            {jobs.map(job => (
+                <div key={job.promptId} className="text-sm text-yellow-400 animate-pulse">
+                    {job.type === 'look' ? 'Creating look' : 'Rendering idle loop'}{job.name ? ` (${job.name})` : ''}… {minutes(job)} min so far.
+                    {job.type === 'look' ? ' Usually about 5 minutes.' : ' This can take 15 minutes or more.'}
+                </div>
+            ))}
+            {error && <div className="text-sm text-red-400">{error}</div>}
+
+            <div className="space-y-4 max-h-[60vh] overflow-y-auto">
+                {looks.map(look => {
+                    const own = clips.filter(c => c.lookId === look.id);
+                    return (
+                        <div key={look.id} className="bg-gray-800 p-3 rounded">
+                            <div className="flex gap-3">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img src={look.filePath} alt={look.name} className="w-24 aspect-[15/26] object-cover rounded bg-black shrink-0" />
+                                <div className="flex-1 min-w-0 space-y-2">
+                                    <div className="text-sm break-words">{look.name || 'Look'}</div>
+                                    <input
+                                        value={form.actions[look.id] || ''}
+                                        onChange={e => updateForm({ actions: { ...form.actions, [look.id]: e.target.value } })}
+                                        placeholder="Movement (optional), e.g. dances slowly, plays with her hair"
+                                        className="w-full bg-gray-900 border border-gray-600 rounded px-2 py-1.5 text-xs"
+                                    />
+                                    <div className="flex flex-wrap gap-2">
+                                        <button
+                                            onClick={() => createLoop(look)}
+                                            disabled={busyLook(look.id)}
+                                            className={`text-xs px-3 py-2 rounded text-white ${busyLook(look.id) ? 'bg-gray-500 cursor-not-allowed' : 'bg-purple-600 hover:bg-purple-500'}`}
+                                        >
+                                            {busyLook(look.id) ? 'Rendering…' : 'Add idle loop'}
+                                        </button>
+                                        <button
+                                            onClick={() => void remove(`/api/looks/${look.id}`, 'Delete this look and its idle loops?')}
+                                            className="text-xs px-3 py-2 rounded bg-gray-600 text-red-300 hover:bg-gray-500"
+                                        >
+                                            Delete look
+                                        </button>
+                                    </div>
+                                    <div className="text-xs text-gray-400">
+                                        {own.length ? `${own.filter(c => c.enabled).length} of ${own.length} loops used in calls` : 'No idle loops yet'}
+                                    </div>
+                                </div>
+                            </div>
+                            {own.length > 0 && (
+                                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 mt-3">
+                                    {own.map(clip => (
+                                        <div key={clip.id} className="space-y-1">
+                                            <video src={clip.filePath} className={`w-full aspect-[15/26] object-cover rounded bg-black ${clip.enabled ? '' : 'opacity-40'}`} muted loop playsInline autoPlay preload="metadata" />
+                                            <div className="flex justify-between items-center gap-1">
+                                                <button
+                                                    onClick={() => void toggleClip(clip)}
+                                                    className={`text-[11px] px-2 py-1 rounded ${clip.enabled ? 'bg-green-600 text-white' : 'bg-gray-600 text-gray-300'}`}
+                                                >
+                                                    {clip.enabled ? 'In calls' : 'Off'}
+                                                </button>
+                                                <button
+                                                    onClick={() => void remove(`/api/videos/${clip.id}`, 'Delete this idle loop?')}
+                                                    aria-label="Delete this idle loop"
+                                                    className="text-red-400 hover:text-red-300 text-xs px-1"
+                                                >
+                                                    ✕
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+                {looks.length === 0 && jobs.length === 0 && <p className="text-gray-500 text-center py-2 text-sm">No looks yet. Create one to start.</p>}
+            </div>
+        </div>
+    );
+}

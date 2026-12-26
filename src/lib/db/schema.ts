@@ -136,6 +136,22 @@ export const characterVideos = sqliteTable('character_videos', {
     filePath: text('file_path').notNull(),
     promptId: text('prompt_id'),
     isDefault: integer('is_default', { mode: 'boolean' }).default(false),
+    // 'cover' is the avatar video on the character card; 'idle' is a full-body loop shown during calls.
+    kind: text('kind').default('cover').notNull(),
+    lookId: integer('look_id'),
+    // Idle loops only: whether this clip is played during calls.
+    enabled: integer('enabled', { mode: 'boolean' }).default(true),
+    createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+});
+
+// A full-body picture of a character in one outfit, made once from the avatar and reused for
+// every idle loop of that outfit so the character looks the same in each.
+export const characterLooks = sqliteTable('character_looks', {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    characterId: integer('character_id').references(() => characters.id, { onDelete: 'cascade' }).notNull(),
+    name: text('name').default('').notNull(),
+    filePath: text('file_path').notNull(),
+    promptId: text('prompt_id'),
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 });
 

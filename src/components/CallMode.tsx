@@ -49,6 +49,54 @@ function pickMimeType(): string | undefined {
 }
 
 /**
+ * Full-screen idle loops behind the call. Every loop of one look starts and ends on the same
+ * picture, so one clip can follow another without a visible cut. Two stacked players take turns:
+ * the hidden one already holds the next clip when the visible one ends.
+ */
+function IdleBackdrop({ clips }: { clips: string[] }) {
+    const players = [useRef<HTMLVideoElement>(null), useRef<HTMLVideoElement>(null)];
+    const [sources, setSources] = useState([clips[0], clips[1 % clips.length]]);
+    const [front, setFront] = useState(0);
+    const position = useRef(0);
+    const single = clips.length === 1;
+
+    const handleEnded = (slot: number) => {
+        if (single || slot !== front) return;
+        const other = 1 - slot;
+        void players[other].current?.play().catch(() => {});
+        setFront(other);
+        position.current += 1;
+        const upcoming = clips[(position.current + 1) % clips.length];
+        // Reload the player that just finished only after it has faded out.
+        setTimeout(() => {
+            setSources(current => current.map((src, i) => (i === slot ? upcoming : src)));
+            const player = players[slot].current;
+            if (player) { player.pause(); player.currentTime = 0; }
+        }, 500);
+    };
+
+    return (
+        <div className="absolute inset-0 pointer-events-none select-none" aria-hidden>
+            {(single ? [0] : [0, 1]).map(slot => (
+                <video
+                    key={slot}
+                    ref={players[slot]}
+                    src={sources[slot]}
+                    autoPlay={slot === 0}
+                    loop={single}
+                    muted
+                    playsInline
+                    preload="auto"
+                    onEnded={() => handleEnded(slot)}
+                    className={`absolute inset-0 w-full h-full object-cover sm:object-contain transition-opacity duration-300 ${slot === front ? 'opacity-100' : 'opacity-0'}`}
+                />
+            ))}
+            <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent via-25% to-black/85" />
+        </div>
+    );
+}
+
+/**
  * Hands-free voice call. Listens through the microphone, sends what was said once the speaker
  * has been silent for a while, and plays the reply sentence by sentence as it is generated.
  * The microphone is ignored while the character is speaking, so its own voice is never heard as input.
@@ -62,6 +110,25 @@ export default function CallMode(props: CallModeProps) {
     const [reply, setReply] = useState('');
     const [muted, setMuted] = useState(false);
     const [speechDetected, setSpeechDetected] = useState(false);
+    const [idleClips, setIdleClips] = useState<string[]>([]);
+
+    // Idle loops for the backdrop: the switched-on loops of one look, picked at random per call.
+    useEffect(() => {
+        let cancelled = false;
+        fetch(`/api/videos?characterId=${character.id}`)
+            .then(res => (res.ok ? res.json() : []))
+            .then((videos: any[]) => {
+                const idle = videos.filter(v => v.kind === 'idle' && v.enabled !== false);
+                if (cancelled || !idle.length) return;
+                const lookIds = [...new Set(idle.map(v => v.lookId))];
+                const lookId = lookIds[Math.floor(Math.random() * lookIds.length)];
+                const chosen = idle.filter(v => v.lookId === lookId).map(v => v.filePath as string);
+                setIdleClips(chosen.sort(() => Math.random() - 0.5));
+            })
+            .catch(() => {});
+        return () => { cancelled = true; };
+    }, [character.id]);
+
 
     // Everything the audio loop touches lives in refs: the loop must always see current values.
     const propsRef = useRef(props);
@@ -416,15 +483,17 @@ export default function CallMode(props: CallModeProps) {
                     unoptimized
                 />
             )}
+            {idleClips.length > 0 && <IdleBackdrop clips={idleClips} />}
 
-            <div className="relative text-center px-6 pt-4">
-                <div className="text-2xl font-semibold">{character.name}</div>
-                <div className="text-base text-gray-300 mt-1" aria-live="polite">{status}</div>
-                <div className="text-sm text-gray-500 mt-1 tabular-nums">{clock}</div>
+            {/* With an idle loop the name moves to a corner, so it does not cover the face. */}
+            <div className={`relative px-6 ${idleClips.length ? 'self-start text-left [text-shadow:0_1px_4px_rgb(0_0_0)]' : 'text-center pt-4'}`}>
+                <div className={idleClips.length ? 'text-lg font-semibold' : 'text-2xl font-semibold'}>{character.name}</div>
+                <div className={`text-gray-300 ${idleClips.length ? 'text-sm' : 'text-base mt-1'}`} aria-live="polite">{status}</div>
+                <div className={`text-sm tabular-nums ${idleClips.length ? 'text-gray-300' : 'text-gray-500 mt-1'}`}>{clock}</div>
             </div>
 
-            <div className="relative flex-1 min-h-0 w-full max-w-lg flex flex-col items-center justify-center gap-6 px-6">
-                <div className="relative shrink-0">
+            <div className={`relative flex-1 min-h-0 w-full max-w-lg flex flex-col items-center gap-6 px-6 ${idleClips.length ? 'justify-end pb-4' : 'justify-center'}`}>
+                <div className={`relative shrink-0 ${idleClips.length ? 'hidden' : ''}`}>
                     {(speaking || (hearing && speechDetected)) && (
                         <span className={`absolute inset-0 rounded-full animate-ping opacity-30 ${speaking ? 'bg-blue-500' : 'bg-green-500'}`} />
                     )}
@@ -440,7 +509,7 @@ export default function CallMode(props: CallModeProps) {
                     </div>
                 </div>
 
-                <div className="w-full min-h-[6rem] max-h-[30vh] overflow-y-auto text-center space-y-2">
+                <div className={`w-full overflow-y-auto text-center space-y-2 ${idleClips.length ? 'max-h-[22vh] [text-shadow:0_1px_4px_rgb(0_0_0)]' : 'min-h-[6rem] max-h-[30vh]'}`}>
                     {heard && <p className="text-sm text-gray-400">You: {heard}</p>}
                     {reply && <p className="text-lg leading-snug text-gray-100">{reply}</p>}
                     {error && <p className="text-sm text-red-400">{error}</p>}

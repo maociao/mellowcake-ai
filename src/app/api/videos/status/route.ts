@@ -1,101 +1,47 @@
-
 import { NextRequest, NextResponse } from 'next/server';
+import { eq } from 'drizzle-orm';
 import { CONFIG } from '@/config';
 import { db } from '@/lib/db';
 import { characterVideos } from '@/lib/db/schema';
-import fs from 'fs';
-import path from 'path';
-import { pipeline } from 'stream';
-import { promisify } from 'util';
-import { eq } from 'drizzle-orm';
+import { downloadOutput, jobState } from '@/lib/comfy-jobs';
 import { releaseComfyMemory } from '@/lib/comfy-memory';
 import { Logger } from '@/lib/logger';
-
-const streamPipeline = promisify(pipeline);
 
 export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const promptId = searchParams.get('promptId');
     const characterId = searchParams.get('characterId');
+    const kind = searchParams.get('kind') === 'idle' ? 'idle' : 'cover';
+    const lookId = searchParams.get('lookId');
 
     if (!promptId || !characterId) {
         return NextResponse.json({ error: 'Missing promptId or characterId' }, { status: 400 });
     }
 
     try {
-        const res = await fetch(`${CONFIG.COMFY_VIDEO_URL}/history/${promptId}`);
-        const history = await res.json();
+        const existing = await db.query.characterVideos.findFirst({ where: eq(characterVideos.promptId, promptId) });
+        if (existing) return NextResponse.json({ status: 'completed', video: existing });
 
-        if (!history[promptId]) {
-            // Check queue to see if it's still running
-            const queueRes = await fetch(`${CONFIG.COMFY_VIDEO_URL}/queue`);
-            const queueData = await queueRes.json();
+        const job = await jobState(CONFIG.COMFY_VIDEO_URL, promptId);
+        if (job.state === 'processing' || job.state === 'unknown') return NextResponse.json({ status: job.state });
+        if (job.state === 'failed') return NextResponse.json({ status: 'failed', error: job.error });
 
-            // simplistic check
-            const isRunning = queueData.queue_running.some((x: any) => x[1] === promptId);
-            const isPending = queueData.queue_pending.some((x: any) => x[1] === promptId);
+        // Node 7 is Video Combine; it lists its mp4 under "gifs".
+        const file = job.outputs['7']?.gifs?.[0];
+        if (!file) return NextResponse.json({ status: 'failed', error: 'No output found' });
 
-            if (isRunning || isPending) {
-                return NextResponse.json({ status: 'processing' });
-            }
+        const filePath = await downloadOutput(CONFIG.COMFY_VIDEO_URL, file, 'videos', `${characterId}_${Date.now()}_${file.filename}`);
+        const [video] = await db.insert(characterVideos).values({
+            characterId: parseInt(characterId),
+            filePath,
+            promptId,
+            isDefault: false,
+            kind,
+            lookId: kind === 'idle' && lookId ? parseInt(lookId) : null,
+        }).returning();
 
-            // If not in history and not in queue, maybe it failed or disappeared?
-            return NextResponse.json({ status: 'unknown' });
-        }
-
-        const outputs = history[promptId].outputs;
-        // Node 7 is Video Combine
-        const videoOutput = outputs['7'];
-
-        if (videoOutput && videoOutput.gifs && videoOutput.gifs.length > 0) {
-            // It says gifs but might be mp4 depending on format. The workflow says format: video/h264-mp4
-            // Let's check the filename
-            const fileInfo = videoOutput.gifs[0]; // ComfyUI often puts videos in 'gifs' key even if mp4
-            const filename = fileInfo.filename;
-            const subfolder = fileInfo.subfolder;
-            const type = fileInfo.type;
-
-            // Download video
-            const videoUrl = `${CONFIG.COMFY_VIDEO_URL}/view?filename=${filename}&subfolder=${subfolder}&type=${type}`;
-            const response = await fetch(videoUrl);
-
-            if (!response.ok) throw new Error('Failed to download video');
-
-            // Check if already saved
-            const existing = await db.query.characterVideos.findFirst({
-                where: eq(characterVideos.promptId, promptId)
-            });
-
-            if (existing) {
-                return NextResponse.json({ status: 'completed', video: existing });
-            }
-
-            // Save to public/videos
-            const videosDir = path.join(process.cwd(), 'public', 'videos');
-            if (!fs.existsSync(videosDir)) {
-                fs.mkdirSync(videosDir, { recursive: true });
-            }
-
-            const savedFilename = `${characterId}_${Date.now()}_${filename}`;
-            const savedPath = path.join(videosDir, savedFilename);
-
-            // @ts-ignore
-            await streamPipeline(response.body, fs.createWriteStream(savedPath));
-
-            // Save to DB
-            const dbEntry = await db.insert(characterVideos).values({
-                characterId: parseInt(characterId),
-                filePath: `/videos/${savedFilename}`,
-                promptId: promptId,
-                isDefault: false
-            }).returning();
-
-            void releaseComfyMemory(CONFIG.COMFY_VIDEO_URL);
-            return NextResponse.json({ status: 'completed', video: dbEntry[0] });
-        }
-
-        return NextResponse.json({ status: 'failed', error: 'No output found' });
-
+        void releaseComfyMemory(CONFIG.COMFY_VIDEO_URL);
+        return NextResponse.json({ status: 'completed', video });
     } catch (error: any) {
         Logger.error('Status check error:', error);
         return NextResponse.json({ error: error.message }, { status: 500 });
