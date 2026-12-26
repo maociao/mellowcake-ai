@@ -27,6 +27,8 @@ export const CONFIG = {
     // Voice sampling steps during a call (normal playback uses 32). Fewer is faster.
     CALL_TTS_STEPS: Math.max(4, parseInt(process.env.CALL_TTS_STEPS || '16', 10) || 16),
     COMFY_URL: process.env.COMFY_URL || 'http://127.0.0.1:8188',
+    // Video generation can run on a second machine's ComfyUI; defaults to the same one as images.
+    COMFY_VIDEO_URL: process.env.COMFY_VIDEO_URL || process.env.COMFY_URL || 'http://127.0.0.1:8188',
     // Unload ComfyUI's models from VRAM after each generation so the chat model keeps the GPU.
     COMFY_FREE_AFTER_GENERATION: process.env.COMFY_FREE_AFTER_GENERATION !== 'false',
     COMFYUI_ROOT: process.env.COMFYUI_ROOT || '../ComfyUI',

@@ -23,12 +23,12 @@ export async function GET(req: NextRequest) {
     }
 
     try {
-        const res = await fetch(`${CONFIG.COMFY_URL}/history/${promptId}`);
+        const res = await fetch(`${CONFIG.COMFY_VIDEO_URL}/history/${promptId}`);
         const history = await res.json();
 
         if (!history[promptId]) {
             // Check queue to see if it's still running
-            const queueRes = await fetch(`${CONFIG.COMFY_URL}/queue`);
+            const queueRes = await fetch(`${CONFIG.COMFY_VIDEO_URL}/queue`);
             const queueData = await queueRes.json();
 
             // simplistic check
@@ -56,7 +56,7 @@ export async function GET(req: NextRequest) {
             const type = fileInfo.type;
 
             // Download video
-            const videoUrl = `${CONFIG.COMFY_URL}/view?filename=${filename}&subfolder=${subfolder}&type=${type}`;
+            const videoUrl = `${CONFIG.COMFY_VIDEO_URL}/view?filename=${filename}&subfolder=${subfolder}&type=${type}`;
             const response = await fetch(videoUrl);
 
             if (!response.ok) throw new Error('Failed to download video');
@@ -90,7 +90,7 @@ export async function GET(req: NextRequest) {
                 isDefault: false
             }).returning();
 
-            void releaseComfyMemory();
+            void releaseComfyMemory(CONFIG.COMFY_VIDEO_URL);
             return NextResponse.json({ status: 'completed', video: dbEntry[0] });
         }
 
