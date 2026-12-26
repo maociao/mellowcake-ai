@@ -131,6 +131,9 @@ export const characterService = {
         const videos = await db.query.characterVideos.findMany({
             where: (videos, { eq }) => eq(videos.characterId, id)
         });
+        const looks = await db.query.characterLooks.findMany({
+            where: (looks, { eq }) => eq(looks.characterId, id)
+        });
 
         // 2. Cascade Delete in DB
 
@@ -181,6 +184,11 @@ export const characterService = {
             if (fs.existsSync(avatarFilePath)) {
                 try { fs.unlinkSync(avatarFilePath); } catch (e) { Logger.error('Failed to delete avatar', e); }
             }
+        }
+
+        for (const look of looks) {
+            const lookPath = path.join(process.cwd(), 'public', 'characters', path.basename(look.filePath));
+            try { fs.rmSync(lookPath, { force: true }); } catch (e) { Logger.error('Failed to delete look picture', e); }
         }
 
         for (const video of videos) {

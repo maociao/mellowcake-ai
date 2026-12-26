@@ -37,6 +37,10 @@ export const CONFIG = {
     COMFY_VIDEO_UNET_LOW: process.env.COMFY_VIDEO_UNET_LOW || 'Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf',
     COMFY_VIDEO_VAE: process.env.COMFY_VIDEO_VAE || 'wan_2.1_vae.safetensors',
     COMFY_VIDEO_CLIP: process.env.COMFY_VIDEO_CLIP || 'umt5_xxl_fp8_e4m3fn_scaled.safetensors',
+    // Full-body pictures for idle loops (Qwen-Image-Edit), made on the image ComfyUI.
+    COMFY_LOOK_UNET: process.env.COMFY_LOOK_UNET || 'qwen-image-edit-2511-Q4_K_M.gguf',
+    COMFY_LOOK_CLIP: process.env.COMFY_LOOK_CLIP || 'Qwen2.5-VL-7B-Instruct-UD-Q4_K_XL.gguf',
+    COMFY_LOOK_VAE: process.env.COMFY_LOOK_VAE || 'qwen_image_vae.safetensors',
     LOG_LEVEL: process.env.LOG_LEVEL || 'info',
     LOG_LLM_PROMPTS: process.env.LOG_LLM_PROMPTS === 'true',
     LOG_COMFY_WORKFLOWS: process.env.LOG_COMFY_WORKFLOWS === 'true',

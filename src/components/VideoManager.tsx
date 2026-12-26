@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Logger } from '@/lib/logger';
+import { IdleLoopManager } from './IdleLoopManager';
 
 export function VideoManager({ characterId }: { characterId: number }) {
     const [videos, setVideos] = useState<any[]>([]);
@@ -17,7 +18,7 @@ export function VideoManager({ characterId }: { characterId: number }) {
         setLoading(true);
         try {
             const res = await fetch(`/api/videos?characterId=${characterId}`);
-            if (res.ok) setVideos(await res.json());
+            if (res.ok) setVideos((await res.json()).filter((video: any) => video.kind !== 'idle'));
         } catch (e) {
             Logger.error('Fetch videos error:', e);
         } finally {
@@ -110,7 +111,7 @@ export function VideoManager({ characterId }: { characterId: number }) {
                 </div>
                 {status && <div className="text-sm text-yellow-400 mb-4 animate-pulse">{status}</div>}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-h-[60vh] overflow-y-auto">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-h-[45vh] overflow-y-auto">
                     {loading ? <p className="text-gray-400">Loading...</p> : videos.map(video => (
                         <div key={video.id} className="bg-gray-800 p-2 rounded relative group">
                             <video
@@ -141,6 +142,7 @@ export function VideoManager({ characterId }: { characterId: number }) {
                     {!loading && videos.length === 0 && <p className="text-gray-500 col-span-2 text-center py-4">No videos generated yet.</p>}
                 </div>
             </div>
+            <IdleLoopManager characterId={characterId} />
         </div>
     );
 

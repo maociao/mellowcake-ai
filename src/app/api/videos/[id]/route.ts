@@ -37,7 +37,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
     const id = parseInt((await params).id);
-    const { isDefault } = await req.json();
+    const { isDefault, enabled } = await req.json();
 
     try {
         const video = await db.query.characterVideos.findFirst({
@@ -46,6 +46,11 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
         if (!video) {
             return NextResponse.json({ error: 'Video not found' }, { status: 404 });
+        }
+
+        if (typeof enabled === 'boolean') {
+            await db.update(characterVideos).set({ enabled }).where(eq(characterVideos.id, id));
+            return NextResponse.json({ success: true });
         }
 
         if (isDefault) {

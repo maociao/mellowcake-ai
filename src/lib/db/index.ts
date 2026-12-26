@@ -29,8 +29,19 @@ function ensureSchema() {
     addColumn('chat_sessions', 'last_retained_message_id', 'integer');
     addColumn('chat_sessions', 'last_diary_message_id', 'integer');
     addColumn('chat_messages', 'via_call', 'integer DEFAULT 0');
+    addColumn('character_videos', 'kind', "text DEFAULT 'cover' NOT NULL");
+    addColumn('character_videos', 'look_id', 'integer');
+    addColumn('character_videos', 'enabled', 'integer DEFAULT 1');
 
     sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS character_looks (
+            id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+            character_id integer NOT NULL REFERENCES characters(id) ON DELETE cascade,
+            name text DEFAULT '' NOT NULL,
+            file_path text NOT NULL,
+            prompt_id text,
+            created_at text DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS relationship_profiles (
             id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
             character_id integer NOT NULL REFERENCES characters(id) ON DELETE cascade,
