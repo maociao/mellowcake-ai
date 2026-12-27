@@ -5,10 +5,20 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Routine updates stop at minor and patch releases; a new major version is a deliberate, manual upgrade.
+    # (Security fixes are not held back by this: a vulnerable package still gets a pull request.)
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
-      # One pull request for routine minor and patch updates; majors come separately.
+      # One pull request for the weekly routine updates...
       minor-and-patch:
+        applies-to: version-updates
         update-types: [minor, patch]
+      # ...and one for security fixes, instead of one per package.
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
