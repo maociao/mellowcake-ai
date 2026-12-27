@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Logger } from '@/lib/logger';
 
-interface Look { id: number; name: string; filePath: string; createdAt: string }
+interface Look { id: number; name: string; filePath: string; createdAt: string; outfit: string | null; scene: string | null; pose: string | null }
 interface Clip { id: number; filePath: string; kind: string; lookId: number | null; enabled: boolean }
-interface Job { type: 'look' | 'idle'; promptId: string; name?: string; lookId?: number; extendId?: number; startedAt: number; note?: string }
+interface Job { type: 'look' | 'idle'; promptId: string; name?: string; lookId?: number; extendId?: number; startedAt: number; note?: string; outfit?: string; scene?: string; pose?: string }
 
 interface Form { outfit: string; scene: string; pose: string; actions: Record<string, string> }
 
@@ -55,15 +55,24 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
         try { setForm({ ...EMPTY_FORM, ...JSON.parse(localStorage.getItem(formKey) || '{}') }); } catch { /* ignore */ }
         void refresh();
 
+        // A check that is still waiting for an answer must not be joined by the next one.
+        let checking = false;
         const timer = setInterval(async () => {
-            if (!jobsRef.current.length) return;
+            if (!jobsRef.current.length || checking) return;
+            checking = true;
             let changed = false;
             const remaining: Job[] = [];
-            for (const job of jobsRef.current) {
+            const snapshot = jobsRef.current;
+            for (const job of snapshot) {
                 try {
                     const query = new URLSearchParams({ promptId: job.promptId, characterId: String(characterId) });
-                    if (job.type === 'look') query.set('name', job.name || '');
-                    else {
+                    if (job.type === 'look') {
+                        query.set('name', job.name || '');
+                        query.set('outfit', job.outfit || '');
+                        query.set('scene', job.scene || '');
+                        query.set('pose', job.pose || '');
+                        if (job.lookId) query.set('lookId', String(job.lookId));
+                    } else {
                         query.set('kind', 'idle');
                         query.set('lookId', String(job.lookId));
                         if (job.extendId) query.set('extendId', String(job.extendId));
@@ -81,8 +90,11 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
                 }
                 remaining.push(job);
             }
+            checking = false;
             if (changed) {
-                saveJobs(remaining);
+                // Jobs started while this check ran are kept.
+                const known = new Set(snapshot.map(j => j.promptId));
+                saveJobs([...remaining, ...jobsRef.current.filter(j => !known.has(j.promptId))]);
                 void refresh();
             }
         }, POLL_MS);
@@ -95,7 +107,9 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
             const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Failed to start');
-            saveJobs([...jobsRef.current, { ...job, promptId: data.promptId, startedAt: Date.now() }]);
+            // For a look the server answers with the text it used, which is stored with the finished picture.
+            const { outfit, scene, pose } = data;
+            saveJobs([...jobsRef.current, { ...job, ...(job.type === 'look' ? { outfit, scene, pose } : {}), promptId: data.promptId, startedAt: Date.now() }]);
         } catch (e: any) {
             setError(e.message);
         }
@@ -109,11 +123,24 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
         });
     };
 
+    const lookName = () => [form.outfit.trim() || 'Same outfit as the avatar', form.pose.trim()].filter(Boolean).join(' · ');
+
     const createLook = () => {
         const { outfit, scene, pose } = form;
-        const name = [outfit.trim() || 'Same outfit as the avatar', pose.trim()].filter(Boolean).join(' · ');
-        void start('/api/looks', { characterId, outfit, scene, pose }, { type: 'look', name });
+        void start('/api/looks', { characterId, outfit, scene, pose }, { type: 'look', name: lookName() });
     };
+
+    /**
+     * Makes the picture of a look again from the text in the boxes at the top, so it can be
+     * adjusted between attempts. Only offered while the look has no idle loops.
+     */
+    const regenerateLook = (look: Look) => {
+        const { outfit, scene, pose } = form;
+        void start('/api/looks', { characterId, lookId: look.id, outfit, scene, pose }, { type: 'look', lookId: look.id, name: lookName() });
+    };
+
+    /** Puts the text a look was made from back into the boxes at the top. */
+    const editLookText = (look: Look) => updateForm({ outfit: look.outfit || '', scene: look.scene || '', pose: look.pose || '' });
 
     const createLoop = (look: Look) => {
         const action = (form.actions[look.id] || '').trim();
@@ -150,7 +177,8 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
     };
 
     const minutes = (job: Job) => Math.max(0, Math.round((Date.now() - job.startedAt) / 60000));
-    const busyLook = (lookId: number) => jobs.some(j => j.type === 'idle' && j.lookId === lookId);
+    const busyLook = (lookId: number) => jobs.some(j => j.lookId === lookId);
+    const remaking = (lookId: number) => jobs.some(j => j.type === 'look' && j.lookId === lookId);
 
     return (
         <div className="bg-gray-700 p-4 rounded space-y-4">
@@ -188,7 +216,7 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
 
             {jobs.map(job => (
                 <div key={job.promptId} className="text-sm text-yellow-400 animate-pulse">
-                    {job.type === 'look' ? 'Creating look' : job.extendId ? 'Extending idle loop' : 'Rendering idle loop'}{job.name ? ` (${job.name})` : ''}… {minutes(job)} min so far.
+                    {job.type === 'look' ? (job.lookId ? 'Regenerating look' : 'Creating look') : job.extendId ? 'Extending idle loop' : 'Rendering idle loop'}{job.name ? ` (${job.name})` : ''}… {minutes(job)} min so far.
                     {job.type === 'look' ? ' Usually about 5 minutes.' : ' This can take 15 minutes or more.'}
                 </div>
             ))}
@@ -201,7 +229,7 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
                         <div key={look.id} className="bg-gray-800 p-3 rounded">
                             <div className="flex gap-3">
                                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img src={look.filePath} alt={look.name} className="w-24 aspect-[15/26] object-cover rounded bg-black shrink-0" />
+                                <img src={look.filePath} alt={look.name} className={`w-24 aspect-[15/26] object-cover rounded bg-black shrink-0 ${remaking(look.id) ? 'opacity-40 animate-pulse' : ''}`} />
                                 <div className="flex-1 min-w-0 space-y-2">
                                     <div className="text-sm break-words">{look.name || 'Look'}</div>
                                     <input
@@ -216,8 +244,27 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
                                             disabled={busyLook(look.id)}
                                             className={`text-xs px-3 py-2 rounded text-white ${busyLook(look.id) ? 'bg-gray-500 cursor-not-allowed' : 'bg-purple-600 hover:bg-purple-500'}`}
                                         >
-                                            {busyLook(look.id) ? 'Rendering…' : 'Add idle loop'}
+                                            {remaking(look.id) ? 'Regenerating…' : busyLook(look.id) ? 'Rendering…' : 'Add idle loop'}
                                         </button>
+                                        {own.length === 0 && (
+                                            <button
+                                                onClick={() => regenerateLook(look)}
+                                                disabled={busyLook(look.id)}
+                                                title="Makes this picture again from the outfit, place and pose in the boxes at the top, and replaces it. Available until the look has an idle loop."
+                                                className={`text-xs px-3 py-2 rounded text-white ${busyLook(look.id) ? 'bg-gray-500 cursor-not-allowed' : 'bg-gray-600 hover:bg-gray-500'}`}
+                                            >
+                                                Regenerate
+                                            </button>
+                                        )}
+                                        {look.outfit !== null && (
+                                            <button
+                                                onClick={() => editLookText(look)}
+                                                title="Copies the outfit, place and pose this look was made from into the boxes at the top"
+                                                className="text-xs px-3 py-2 rounded bg-gray-600 text-white hover:bg-gray-500"
+                                            >
+                                                Edit text
+                                            </button>
+                                        )}
                                         <button
                                             onClick={() => void remove(`/api/looks/${look.id}`, 'Delete this look and its idle loops?')}
                                             className="text-xs px-3 py-2 rounded bg-gray-600 text-red-300 hover:bg-gray-500"

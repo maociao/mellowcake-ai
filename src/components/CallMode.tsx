@@ -51,31 +51,50 @@ function pickMimeType(): string | undefined {
     return ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find(type => MediaRecorder.isTypeSupported(type));
 }
 
+/** How long the character stands still on the look picture between two idle loops. */
+const idlePause = () => 2000 + Math.random() * 2000;
+
 /**
  * Full-screen idle loops behind the call. Every loop of one look starts and ends on the same
  * picture, so one clip can follow another without a visible cut. Two stacked players take turns:
- * the hidden one already holds the next clip when the visible one ends.
+ * the hidden one already holds the next clip when the visible one ends. Between two loops the
+ * finished one rests on its last frame, the look picture, for a few seconds.
  */
 function IdleBackdrop({ clips }: { clips: string[] }) {
     const players = [useRef<HTMLVideoElement>(null), useRef<HTMLVideoElement>(null)];
     const [sources, setSources] = useState([clips[0], clips[1 % clips.length]]);
     const [front, setFront] = useState(0);
     const position = useRef(0);
+    const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
     const single = clips.length === 1;
 
+    useEffect(() => {
+        const pending = timers.current;
+        return () => pending.forEach(clearTimeout);
+    }, []);
+
+    const later = (run: () => void, ms: number) => { timers.current.push(setTimeout(run, ms)); };
+
     const handleEnded = (slot: number) => {
-        if (single || slot !== front) return;
-        const other = 1 - slot;
-        void players[other].current?.play().catch(() => {});
-        setFront(other);
-        position.current += 1;
-        const upcoming = clips[(position.current + 1) % clips.length];
-        // Reload the player that just finished only after it has faded out.
-        setTimeout(() => {
-            setSources(current => current.map((src, i) => (i === slot ? upcoming : src)));
-            const player = players[slot].current;
-            if (player) { player.pause(); player.currentTime = 0; }
-        }, 500);
+        if (slot !== front) return;
+        later(() => {
+            if (single) {
+                const player = players[slot].current;
+                if (player) { player.currentTime = 0; void player.play().catch(() => {}); }
+                return;
+            }
+            const other = 1 - slot;
+            void players[other].current?.play().catch(() => {});
+            setFront(other);
+            position.current += 1;
+            const upcoming = clips[(position.current + 1) % clips.length];
+            // Reload the player that just finished only after it has faded out.
+            later(() => {
+                setSources(current => current.map((src, i) => (i === slot ? upcoming : src)));
+                const player = players[slot].current;
+                if (player) { player.pause(); player.currentTime = 0; }
+            }, 500);
+        }, idlePause());
     };
 
     return (
@@ -86,7 +105,6 @@ function IdleBackdrop({ clips }: { clips: string[] }) {
                     ref={players[slot]}
                     src={sources[slot]}
                     autoPlay={slot === 0}
-                    loop={single}
                     muted
                     playsInline
                     preload="auto"
