@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import path from 'path';
 import fs from 'fs';
 import { Logger } from '@/lib/logger';
+import { fileInside } from '@/lib/safe-path';
 
 export async function GET(
     request: NextRequest,
@@ -11,45 +12,23 @@ export async function GET(
     try {
         const filename = (await params).filename;
 
-        // Security check: unexpected characters
-        if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
-            return new NextResponse('Invalid filename', { status: 400 });
+        // The name comes from the URL: it may only pick a file inside one of these folders.
+        for (const folder of ['characters', 'personas', 'imagen-cache', 'temp']) {
+            const filePath = fileInside(path.join(process.cwd(), 'public', folder), filename);
+            if (!filePath) return new NextResponse('Invalid filename', { status: 400 });
+            // Read directly and move on if it is not there: checking first and reading after is a race.
+            try {
+                return serveFile(fs.readFileSync(filePath), filename);
+            } catch { /* not in this folder */ }
         }
-
-        // Path to characters folder
-        const filePath = path.join(process.cwd(), 'public', 'characters', filename);
-
-        if (!fs.existsSync(filePath)) {
-            // Check personas folder
-            const personaPath = path.join(process.cwd(), 'public', 'personas', filename);
-            if (fs.existsSync(personaPath)) {
-                return serveFile(personaPath, filename);
-            }
-
-            // Check imagen-cache folder
-            const cachePath = path.join(process.cwd(), 'public', 'imagen-cache', filename);
-            if (fs.existsSync(cachePath)) {
-                return serveFile(cachePath, filename);
-            }
-
-            // Check temp folder (fallback)
-            const tempPath = path.join(process.cwd(), 'public', 'temp', filename);
-            if (fs.existsSync(tempPath)) {
-                return serveFile(tempPath, filename);
-            }
-            return new NextResponse('File not found', { status: 404 });
-        }
-
-        return serveFile(filePath, filename);
+        return new NextResponse('File not found', { status: 404 });
     } catch (error) {
         Logger.error('Error serving avatar:', error);
         return new NextResponse('Internal Server Error', { status: 500 });
     }
 }
 
-function serveFile(filePath: string, filename: string) {
-    const fileBuffer = fs.readFileSync(filePath);
-
+function serveFile(fileBuffer: Buffer, filename: string) {
     // Determine content type (basic)
     const ext = path.extname(filename).toLowerCase();
     let contentType = 'application/octet-stream';
@@ -58,10 +37,12 @@ function serveFile(filePath: string, filename: string) {
     if (ext === '.gif') contentType = 'image/gif';
     if (ext === '.webp') contentType = 'image/webp';
 
-    return new NextResponse(fileBuffer, {
+    return new NextResponse(new Uint8Array(fileBuffer), {
         headers: {
             'Content-Type': contentType,
-            'Cache-Control': 'public, max-age=31536000, immutable',
+            // private: these are behind the login, so shared caches (Cloudflare) must not keep them.
+            'Cache-Control': 'private, max-age=31536000, immutable',
+            'X-Content-Type-Options': 'nosniff',
         },
     });
 }

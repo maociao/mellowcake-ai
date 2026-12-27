@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { cleanFileName } from '@/lib/safe-path';
 import { db } from '@/lib/db';
 import { characters } from '@/lib/db/schema';
 import { eq } from 'drizzle-orm';
@@ -24,7 +25,8 @@ export async function POST(
         }
 
         const buffer = Buffer.from(await file.arrayBuffer());
-        const filename = `${id}_${Date.now()}_${file.name}`;
+        // file.name is chosen by the client and may contain path separators.
+        const filename = `${id}_${Date.now()}_${cleanFileName(file.name, 'voice.wav')}`;
         // Save to 'voices' directory in project root
         const uploadDir = path.join(process.cwd(), 'voices');
 

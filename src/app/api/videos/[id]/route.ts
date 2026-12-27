@@ -4,7 +4,7 @@ import { db } from '@/lib/db';
 import { characterVideos } from '@/lib/db/schema';
 import { eq, and } from 'drizzle-orm';
 import fs from 'fs';
-import path from 'path';
+import { insidePublic } from '@/lib/safe-path';
 import { Logger } from '@/lib/logger';
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -20,8 +20,8 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
         }
 
         // Delete file
-        const filePath = path.join(process.cwd(), 'public', video.filePath);
-        if (fs.existsSync(filePath)) {
+        const filePath = insidePublic(video.filePath);
+        if (filePath && fs.existsSync(filePath)) {
             fs.unlinkSync(filePath);
         }
 
