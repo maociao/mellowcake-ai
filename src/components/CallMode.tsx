@@ -25,6 +25,9 @@ interface CallModeProps {
     onClose: () => void;
 }
 
+interface AudioOutput { deviceId: string; label: string }
+const OUTPUT_KEY = 'call-audio-output';
+
 const TICK_MS = 50;
 /** Speech must be heard for this long before an utterance counts as started (ignores clicks and bumps). */
 const SPEECH_START_MS = 150;
@@ -111,8 +114,11 @@ export default function CallMode(props: CallModeProps) {
     const [muted, setMuted] = useState(false);
     const [speechDetected, setSpeechDetected] = useState(false);
     const [idleClips, setIdleClips] = useState<string[]>([]);
+    const [outputs, setOutputs] = useState<AudioOutput[]>([]);
+    const [outputId, setOutputId] = useState('');
+    const [outputMenu, setOutputMenu] = useState(false);
 
-    // Idle loops for the backdrop: the switched-on loops of one look, picked at random per call.
+    // Idle loops for the backdrop: the switched-on loops of one look per call, a different look each call.
     useEffect(() => {
         let cancelled = false;
         fetch(`/api/videos?characterId=${character.id}`)
@@ -121,7 +127,14 @@ export default function CallMode(props: CallModeProps) {
                 const idle = videos.filter(v => v.kind === 'idle' && v.enabled !== false);
                 if (cancelled || !idle.length) return;
                 const lookIds = [...new Set(idle.map(v => v.lookId))];
-                const lookId = lookIds[Math.floor(Math.random() * lookIds.length)];
+                // A different look from the previous call, when there is more than one to choose from.
+                const lastKey = `call-last-look-${character.id}`;
+                let last: string | null = null;
+                try { last = localStorage.getItem(lastKey); } catch { /* private mode */ }
+                const fresh = lookIds.filter(id => String(id) !== last);
+                const pool = fresh.length ? fresh : lookIds;
+                const lookId = pool[Math.floor(Math.random() * pool.length)];
+                try { localStorage.setItem(lastKey, String(lookId)); } catch { /* private mode */ }
                 const chosen = idle.filter(v => v.lookId === lookId).map(v => v.filePath as string);
                 setIdleClips(chosen.sort(() => Math.random() - 0.5));
             })
@@ -142,6 +155,9 @@ export default function CallMode(props: CallModeProps) {
     const recorderRef = useRef<MediaRecorder | null>(null);
     const chunksRef = useRef<Blob[]>([]);
     const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+    /** Where speech is sent: the context's own output, or a stream played by `sinkAudioRef` on a chosen device. */
+    const outNodeRef = useRef<AudioNode | null>(null);
+    const sinkAudioRef = useRef<HTMLAudioElement | null>(null);
     const abortRef = useRef<AbortController | null>(null);
     const wakeLockRef = useRef<any>(null);
     const vad = useRef({ listenStart: 0, lastVoice: 0, voicedMs: 0, started: false, noiseFloor: 0.004 });
@@ -188,13 +204,71 @@ export default function CallMode(props: CallModeProps) {
         setCallState('listening');
     };
 
+    /**
+     * Sends the character's voice to one output (speaker, earpiece, Bluetooth...). Browsers differ:
+     * some can re-route the audio context itself, others only an <audio> element, some neither.
+     */
+    const routeOutput = async (deviceId: string): Promise<boolean> => {
+        const ctx = ctxRef.current as any;
+        if (!ctx) return false;
+        try {
+            if (typeof ctx.setSinkId === 'function') {
+                await ctx.setSinkId(deviceId);
+                return true;
+            }
+            if (typeof (HTMLMediaElement.prototype as any).setSinkId !== 'function') return false;
+            if (!sinkAudioRef.current) {
+                const bridge = ctx.createMediaStreamDestination();
+                const audio = new Audio();
+                audio.srcObject = bridge.stream;
+                sinkAudioRef.current = audio;
+                outNodeRef.current = bridge;
+            }
+            await (sinkAudioRef.current as any).setSinkId(deviceId);
+            await sinkAudioRef.current!.play();
+            return true;
+        } catch (e) {
+            Logger.error('[Call] Could not switch the audio output', e);
+            return false;
+        }
+    };
+
+    const chooseOutput = async (device: AudioOutput) => {
+        setOutputMenu(false);
+        if (!(await routeOutput(device.deviceId))) return setError('This browser could not switch to that audio output.');
+        setError('');
+        setOutputId(device.deviceId);
+        try { localStorage.setItem(OUTPUT_KEY, JSON.stringify(device)); } catch { /* private mode */ }
+    };
+
+    /** Lists the outputs the browser offers; called once the microphone is allowed (labels need that) and on changes. */
+    const refreshOutputs = async (restore = false) => {
+        try {
+            const canRoute = 'setSinkId' in AudioContext.prototype || 'setSinkId' in HTMLMediaElement.prototype;
+            if (!canRoute || !navigator.mediaDevices?.enumerateDevices) return;
+            const found = (await navigator.mediaDevices.enumerateDevices())
+                .filter(d => d.kind === 'audiooutput')
+                .map((d, i) => ({ deviceId: d.deviceId, label: d.label || `Output ${i + 1}` }));
+            if (!aliveRef.current) return;
+            setOutputs(found);
+            if (!restore) return;
+            let saved: AudioOutput | null = null;
+            try { saved = JSON.parse(localStorage.getItem(OUTPUT_KEY) || 'null'); } catch { /* ignore */ }
+            // Device ids can change between visits, so fall back to the name.
+            const match = saved && (found.find(d => d.deviceId === saved!.deviceId) || found.find(d => d.label === saved!.label));
+            if (match && match.deviceId !== 'default' && await routeOutput(match.deviceId)) setOutputId(match.deviceId);
+        } catch (e) {
+            Logger.error('[Call] Could not list audio outputs', e);
+        }
+    };
+
     const playBuffer = (buffer: AudioBuffer) =>
         new Promise<void>(resolve => {
             const ctx = ctxRef.current;
             if (!ctx || !aliveRef.current) return resolve();
             const source = ctx.createBufferSource();
             source.buffer = buffer;
-            source.connect(ctx.destination);
+            source.connect(outNodeRef.current || ctx.destination);
             source.onended = () => {
                 if (sourceRef.current === source) sourceRef.current = null;
                 resolve();
@@ -388,6 +462,8 @@ export default function CallMode(props: CallModeProps) {
             }
         };
 
+        const onDevices = () => void refreshOutputs();
+
         (async () => {
             try {
                 if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -410,6 +486,9 @@ export default function CallMode(props: CallModeProps) {
                     wakeLockRef.current = await (navigator as any).wakeLock?.request('screen');
                 } catch { /* the screen may dim; the call still works while the app is visible */ }
 
+                void refreshOutputs(true);
+                navigator.mediaDevices.addEventListener?.('devicechange', onDevices);
+
                 void beat();
                 heartbeat = setInterval(beat, HEARTBEAT_MS);
                 tick = setInterval(loop, TICK_MS);
@@ -429,6 +508,8 @@ export default function CallMode(props: CallModeProps) {
             abortRef.current?.abort();
             try { sourceRef.current?.stop(); } catch { /* already stopped */ }
             streamRef.current?.getTracks().forEach(track => track.stop());
+            navigator.mediaDevices?.removeEventListener?.('devicechange', onDevices);
+            sinkAudioRef.current?.pause();
             wakeLockRef.current?.release?.().catch(() => undefined);
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -463,6 +544,7 @@ export default function CallMode(props: CallModeProps) {
     const status = muted && listening ? 'Muted' : listening && speechDetected ? 'Hearing you…' : STATUS[state];
     const accent = speaking ? 'ring-blue-500' : hearing ? 'ring-green-500' : state === 'error' ? 'ring-red-500' : 'ring-gray-600';
     const label = 'mt-2 block text-sm text-gray-300';
+    const currentOutput = (outputs.find(d => d.deviceId === outputId) || outputs[0])?.label || 'Speaker';
 
     // Rendered on the body so nothing in the chat page can sit above it or clip it.
     return createPortal(
@@ -515,6 +597,40 @@ export default function CallMode(props: CallModeProps) {
                     {error && <p className="text-sm text-red-400">{error}</p>}
                 </div>
             </div>
+
+            {outputs.length > 0 && (
+                <div className="absolute right-4 z-10 text-right" style={{ top: 'max(1.25rem, env(safe-area-inset-top))' }}>
+                    <button
+                        onClick={() => setOutputMenu(open => !open)}
+                        aria-haspopup="listbox"
+                        aria-expanded={outputMenu}
+                        aria-label={`Audio output: ${currentOutput}. Change`}
+                        className="inline-flex items-center gap-2 max-w-[11rem] px-3 py-2 rounded-full bg-gray-800/80 hover:bg-gray-700 text-sm"
+                    >
+                        <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" />
+                        </svg>
+                        <span className="truncate">{currentOutput}</span>
+                    </button>
+                    {outputMenu && (
+                        <ul role="listbox" aria-label="Audio output" className="mt-2 w-64 max-w-[80vw] ml-auto rounded-lg bg-gray-800 border border-gray-700 shadow-xl overflow-hidden text-left">
+                            {outputs.map(device => {
+                                const selected = device.deviceId === (outputId || outputs[0].deviceId);
+                                return (
+                                    <li key={device.deviceId} role="option" aria-selected={selected}>
+                                        <button
+                                            onClick={() => void chooseOutput(device)}
+                                            className={`w-full px-4 py-3 text-sm text-left hover:bg-gray-700 ${selected ? 'text-white bg-blue-600/30' : 'text-gray-300'}`}
+                                        >
+                                            {device.label}
+                                        </button>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    )}
+                </div>
+            )}
 
             <div className="relative w-full max-w-lg px-6 space-y-6">
                 <div className="flex items-center justify-center gap-2 text-sm text-gray-400">

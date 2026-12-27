@@ -1337,7 +1337,7 @@ export default function ChatPage() {
                         const src = parts[i + 2];
                         const currentImgIndex = imgCount++;
 
-                        let promptForThisImage = getEnhancedPrompt(alt);
+                        const promptForThisImage = getEnhancedPrompt(alt);
 
                         const isGenerating = msg && msg.id && processingImages.current.has(msg.id); // Simple check, ideally check specific image
 
@@ -2543,7 +2543,7 @@ export default function ChatPage() {
                                 </label>
                                 {deleteCharWithLorebook && (
                                     <p className="text-xs text-red-400 mt-2 pl-8">
-                                        Warning: This will delete any Lorebook listed in this character's profile.
+                                        Warning: This will delete any Lorebook listed in this character&apos;s profile.
                                     </p>
                                 )}
                             </div>

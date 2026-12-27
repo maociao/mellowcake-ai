@@ -1,5 +1,7 @@
 import fs from 'fs';
 import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { CONFIG } from '@/config';
 import { Logger } from '@/lib/logger';
 
@@ -118,4 +120,51 @@ export function applyVideoModels(workflow: any): void {
     const seed = () => Math.floor(Math.random() * 1000000000000000);
     if (workflow['15']) workflow['15'].inputs.noise_seed = seed();
     if (workflow['16']) workflow['16'].inputs.noise_seed = seed();
+}
+
+const run = promisify(execFile);
+
+async function ffmpeg(args: string[]): Promise<void> {
+    try {
+        await run('ffmpeg', ['-y', '-loglevel', 'error', ...args], { timeout: 120000 });
+    } catch (e: any) {
+        throw new Error(e?.code === 'ENOENT' ? 'ffmpeg is not installed on the app server' : `ffmpeg failed: ${String(e?.stderr || e?.message).slice(0, 300)}`);
+    }
+}
+
+/** Frames in one generated movement (the Wan workflows make 81), and half of that. */
+const HALF_MOVEMENT = 40;
+
+/**
+ * Where an extension takes over from a loop: the middle of its last movement, when the character
+ * is furthest from the rest pose. Everything before that frame is kept, so the loop grows by half
+ * a movement each time and never returns to the rest pose in between.
+ */
+export async function extensionPoint(videoPath: string): Promise<number> {
+    try {
+        const { stdout } = await run('ffprobe', [
+            '-v', 'error', '-count_frames', '-select_streams', 'v:0',
+            '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', videoPath,
+        ], { timeout: 120000 });
+        const frames = parseInt(stdout.trim());
+        if (!frames) throw new Error('no frames');
+        return Math.max(1, frames - 1 - HALF_MOVEMENT);
+    } catch (e: any) {
+        throw new Error(e?.code === 'ENOENT' ? 'ffmpeg is not installed on the app server' : 'Could not read the idle loop to extend');
+    }
+}
+
+/** Saves one frame of a video (counted from 0) as a PNG. */
+export async function frameAt(videoPath: string, index: number, pngPath: string): Promise<void> {
+    await ffmpeg(['-i', videoPath, '-vf', `select=eq(n\\,${index})`, '-frames:v', '1', pngPath]);
+    if (!fs.existsSync(pngPath)) throw new Error('Could not read a frame of the clip');
+}
+
+/** Joins the first clip up to (not including) frame `cut` with the second, which starts on that frame. */
+export async function joinClips(firstPath: string, cut: number, secondPath: string, outPath: string): Promise<void> {
+    await ffmpeg([
+        '-i', firstPath, '-i', secondPath,
+        '-filter_complex', `[0:v]trim=end_frame=${cut},setpts=PTS-STARTPTS[a];[a][1:v]concat=n=2:v=1:a=0[v]`,
+        '-map', '[v]', '-c:v', 'libx264', '-crf', '17', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', outPath,
+    ]);
 }

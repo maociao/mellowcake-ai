@@ -123,7 +123,7 @@ export async function POST(request: NextRequest) {
         }
         // Fallback to legacy column
         else if (character.voiceSample) {
-            let filename = path.basename(character.voiceSample);
+            const filename = path.basename(character.voiceSample);
             // Try root voices
             let possiblePath = path.join(process.cwd(), 'voices', filename);
             if (fs.existsSync(possiblePath)) {

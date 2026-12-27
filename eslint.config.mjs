@@ -12,7 +12,24 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Not app code: build output, reports, bundled services with their own tooling, generated files.
+    ".next-test/**",
+    "coverage/**",
+    "public/**",
+    "hindsight_service/**",
+    "tts_service/**",
+    "conductor/**",
   ]),
+  {
+    rules: {
+      // The code base predates this rule and uses `any` widely (ComfyUI workflows, stream events).
+      // Reported, not blocking, until those are typed.
+      "@typescript-eslint/no-explicit-any": "warn",
+      // Existing uses, to be cleaned up one by one rather than in a single risky sweep.
+      "@typescript-eslint/ban-ts-comment": "warn",
+      "react-hooks/set-state-in-effect": "warn",
+    },
+  },
 ]);
 
 export default eslintConfig;

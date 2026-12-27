@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
+import fs from 'fs';
 import { eq } from 'drizzle-orm';
 import { CONFIG } from '@/config';
 import { db } from '@/lib/db';
 import { characterVideos } from '@/lib/db/schema';
-import { downloadOutput, jobState } from '@/lib/comfy-jobs';
+import { downloadOutput, extensionPoint, joinClips, jobState, publicFile } from '@/lib/comfy-jobs';
 import { releaseComfyMemory } from '@/lib/comfy-memory';
 import { Logger } from '@/lib/logger';
 
@@ -13,6 +14,7 @@ export async function GET(req: NextRequest) {
     const characterId = searchParams.get('characterId');
     const kind = searchParams.get('kind') === 'idle' ? 'idle' : 'cover';
     const lookId = searchParams.get('lookId');
+    const extendId = searchParams.get('extendId');
 
     if (!promptId || !characterId) {
         return NextResponse.json({ error: 'Missing promptId or characterId' }, { status: 400 });
@@ -30,7 +32,19 @@ export async function GET(req: NextRequest) {
         const file = job.outputs['7']?.gifs?.[0];
         if (!file) return NextResponse.json({ status: 'failed', error: 'No output found' });
 
-        const filePath = await downloadOutput(CONFIG.COMFY_VIDEO_URL, file, 'videos', `${characterId}_${Date.now()}_${file.filename}`);
+        let filePath = await downloadOutput(CONFIG.COMFY_VIDEO_URL, file, 'videos', `${characterId}_${Date.now()}_${file.filename}`);
+
+        // An extension: it replaces the second half of the last movement of the loop it continues. The original loop is kept as it is.
+        const base = kind === 'idle' && extendId
+            ? await db.query.characterVideos.findFirst({ where: eq(characterVideos.id, parseInt(extendId)) })
+            : null;
+        if (base && fs.existsSync(publicFile(base.filePath))) {
+            const joined = `/videos/${characterId}_${Date.now()}_extended.mp4`;
+            const source = publicFile(base.filePath);
+            await joinClips(source, await extensionPoint(source), publicFile(filePath), publicFile(joined));
+            fs.rmSync(publicFile(filePath), { force: true });
+            filePath = joined;
+        }
         const [video] = await db.insert(characterVideos).values({
             characterId: parseInt(characterId),
             filePath,
