@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'crypto';
+import { timingSafeEqual } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { authConfigured, signToken } from '@/lib/auth';
 import { Logger } from '@/lib/logger';
@@ -33,8 +33,13 @@ function recordFailure(address: string, now: number) {
 
 /** Compares without leaking, through timing, how much of the value matched. */
 function same(given: unknown, expected: string): boolean {
-    const digest = (value: string) => createHash('sha256').update(value).digest();
-    return typeof given === 'string' && timingSafeEqual(digest(given), digest(expected));
+    if (typeof given !== 'string') return false;
+    // Fixed-size buffers, so the comparison takes the same time whatever was typed.
+    const a = Buffer.alloc(512);
+    const b = Buffer.alloc(512);
+    a.write(given);
+    b.write(expected);
+    return timingSafeEqual(a, b) && Buffer.byteLength(given) === Buffer.byteLength(expected);
 }
 
 export async function POST(request: NextRequest) {

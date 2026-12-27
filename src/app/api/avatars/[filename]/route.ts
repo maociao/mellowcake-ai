@@ -16,7 +16,10 @@ export async function GET(
         for (const folder of ['characters', 'personas', 'imagen-cache', 'temp']) {
             const filePath = fileInside(path.join(process.cwd(), 'public', folder), filename);
             if (!filePath) return new NextResponse('Invalid filename', { status: 400 });
-            if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) return serveFile(filePath, filename);
+            // Read directly and move on if it is not there: checking first and reading after is a race.
+            try {
+                return serveFile(fs.readFileSync(filePath), filename);
+            } catch { /* not in this folder */ }
         }
         return new NextResponse('File not found', { status: 404 });
     } catch (error) {
@@ -25,9 +28,7 @@ export async function GET(
     }
 }
 
-function serveFile(filePath: string, filename: string) {
-    const fileBuffer = fs.readFileSync(filePath);
-
+function serveFile(fileBuffer: Buffer, filename: string) {
     // Determine content type (basic)
     const ext = path.extname(filename).toLowerCase();
     let contentType = 'application/octet-stream';
@@ -36,7 +37,7 @@ function serveFile(filePath: string, filename: string) {
     if (ext === '.gif') contentType = 'image/gif';
     if (ext === '.webp') contentType = 'image/webp';
 
-    return new NextResponse(fileBuffer, {
+    return new NextResponse(new Uint8Array(fileBuffer), {
         headers: {
             'Content-Type': contentType,
             // private: these are behind the login, so shared caches (Cloudflare) must not keep them.

@@ -15,14 +15,16 @@ export async function GET(
         const filePath = fileInside(path.join(process.cwd(), 'voices'), filename);
         if (!filePath) return new NextResponse('Invalid filename', { status: 400 });
 
-        if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+        // Read directly and treat a failure as "not found": checking first and reading after is a race.
+        let fileBuffer: Buffer;
+        try {
+            fileBuffer = fs.readFileSync(filePath);
+        } catch {
             return new NextResponse('File not found', { status: 404 });
         }
-
-        const fileBuffer = fs.readFileSync(filePath);
         const contentType = mime.getType(filePath) || 'application/octet-stream';
 
-        return new NextResponse(fileBuffer, {
+        return new NextResponse(new Uint8Array(fileBuffer), {
             headers: {
                 'Content-Type': contentType,
                 'Cache-Control': 'private, max-age=31536000, immutable',
