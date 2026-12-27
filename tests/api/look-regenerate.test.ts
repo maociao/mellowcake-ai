@@ -23,6 +23,8 @@ import { queuePrompt } from '@/lib/comfy-jobs';
 import { addCharacter, addLook, addVideo, request } from '../helpers/fixtures';
 
 const folder = path.join(process.cwd(), 'public', 'characters');
+// Not in the repository: a fresh checkout does not have it yet.
+fs.mkdirSync(folder, { recursive: true });
 const made: string[] = [];
 const file = (name: string) => { const p = path.join(folder, name); fs.writeFileSync(p, 'x'); made.push(p); return p; };
 
