@@ -5,7 +5,7 @@ import { Logger } from '@/lib/logger';
 
 interface Look { id: number; name: string; filePath: string; createdAt: string }
 interface Clip { id: number; filePath: string; kind: string; lookId: number | null; enabled: boolean }
-interface Job { type: 'look' | 'idle'; promptId: string; name?: string; lookId?: number; startedAt: number; note?: string }
+interface Job { type: 'look' | 'idle'; promptId: string; name?: string; lookId?: number; extendId?: number; startedAt: number; note?: string }
 
 interface Form { outfit: string; scene: string; pose: string; actions: Record<string, string> }
 
@@ -63,7 +63,11 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
                 try {
                     const query = new URLSearchParams({ promptId: job.promptId, characterId: String(characterId) });
                     if (job.type === 'look') query.set('name', job.name || '');
-                    else { query.set('kind', 'idle'); query.set('lookId', String(job.lookId)); }
+                    else {
+                        query.set('kind', 'idle');
+                        query.set('lookId', String(job.lookId));
+                        if (job.extendId) query.set('extendId', String(job.extendId));
+                    }
                     const res = await fetch(`/api/${job.type === 'look' ? 'looks' : 'videos'}/status?${query}`);
                     const data = await res.json();
                     if (data.status === 'completed') { changed = true; continue; }
@@ -117,6 +121,16 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
             '/api/videos/generate',
             { characterId, kind: 'idle', lookId: look.id, action },
             { type: 'idle', lookId: look.id, name: action || look.name },
+        );
+    };
+
+    /** Continues a loop from the middle of its last movement; the result is a new, longer loop next to the original. */
+    const extendLoop = (look: Look, clip: Clip) => {
+        const action = (form.actions[look.id] || '').trim();
+        void start(
+            '/api/videos/generate',
+            { characterId, kind: 'idle', extendId: clip.id, action },
+            { type: 'idle', lookId: look.id, extendId: clip.id, name: action || look.name },
         );
     };
 
@@ -174,7 +188,7 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
 
             {jobs.map(job => (
                 <div key={job.promptId} className="text-sm text-yellow-400 animate-pulse">
-                    {job.type === 'look' ? 'Creating look' : 'Rendering idle loop'}{job.name ? ` (${job.name})` : ''}… {minutes(job)} min so far.
+                    {job.type === 'look' ? 'Creating look' : job.extendId ? 'Extending idle loop' : 'Rendering idle loop'}{job.name ? ` (${job.name})` : ''}… {minutes(job)} min so far.
                     {job.type === 'look' ? ' Usually about 5 minutes.' : ' This can take 15 minutes or more.'}
                 </div>
             ))}
@@ -236,6 +250,14 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
                                                     ✕
                                                 </button>
                                             </div>
+                                            <button
+                                                onClick={() => extendLoop(look, clip)}
+                                                disabled={busyLook(look.id)}
+                                                title="Makes a longer copy of this loop: it carries on from the middle of the last movement, using the Movement text above"
+                                                className={`w-full text-[11px] px-2 py-1 rounded ${busyLook(look.id) ? 'bg-gray-600 text-gray-400 cursor-not-allowed' : 'bg-gray-600 text-white hover:bg-gray-500'}`}
+                                            >
+                                                Extend
+                                            </button>
                                         </div>
                                     ))}
                                 </div>
