@@ -281,6 +281,24 @@ Updates the Hindsight Memory Bank configuration (Name, Personality, Dispositions
 - **Run**: `npx tsx scripts/sync-banks.ts`
 - *Note*: This does not delete existing memories, it only updates metadata.
 
+## Tests and Checks
+
+```bash
+npm run typecheck       # TypeScript
+npm run lint            # ESLint over src and tests
+npm test                # unit and API tests (Vitest)
+npm run test:coverage   # the same, with a coverage report in coverage/
+npm run audit:prod      # known vulnerabilities in the packages the running app uses
+```
+
+The tests never touch `mellowcake.db` or a running service: each test file gets its own empty
+database built from the `drizzle/` migrations, and the service URLs point at a closed port.
+The idle-loop tests need `ffmpeg` and are skipped without it.
+
+Every pull request runs these checks plus a production build (`.github/workflows/ci.yml`),
+and CodeQL scans the code for security problems (`.github/workflows/codeql.yml`).
+Dependabot opens weekly update pull requests.
+
 ## Deployment
 
 For deploying with Cloudflare Tunnel, refer to [CLOUDFLARE_SETUP.md](./CLOUDFLARE_SETUP.md).

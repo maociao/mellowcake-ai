@@ -338,7 +338,7 @@ export const memoryService = {
      */
     async getAllDocuments(characterId: number) {
         const bankId = `character_${characterId}`;
-        let allDocs: any[] = [];
+        const allDocs: any[] = [];
         let offset = 0;
         const limit = 100;
         let hasMore = true;
@@ -477,7 +477,7 @@ export const memoryService = {
             const { llmService } = await import('./llm-service');
             const response = await llmService.generate(CONFIG.OLLAMA_UTILITY_MODEL, prompt, { format: 'json', temperature: 0.1 });
 
-            let result = { skepticism: 3, literalism: 3, empathy: 3 }; // defaults
+            const result = { skepticism: 3, literalism: 3, empathy: 3 }; // defaults
             try {
                 const parsed = JSON.parse(response);
                 if (parsed.skepticism) result.skepticism = Math.max(1, Math.min(5, parseInt(parsed.skepticism)));
