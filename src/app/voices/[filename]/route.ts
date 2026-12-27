@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import mime from 'mime';
 import { Logger } from '@/lib/logger';
+import { fileInside } from '@/lib/safe-path';
 
 export async function GET(
     request: NextRequest,
@@ -11,13 +12,10 @@ export async function GET(
     try {
         const filename = (await params).filename;
         // Prevent directory traversal
-        if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
-            return new NextResponse('Invalid filename', { status: 400 });
-        }
+        const filePath = fileInside(path.join(process.cwd(), 'voices'), filename);
+        if (!filePath) return new NextResponse('Invalid filename', { status: 400 });
 
-        const filePath = path.join(process.cwd(), 'voices', filename);
-
-        if (!fs.existsSync(filePath)) {
+        if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
             return new NextResponse('File not found', { status: 404 });
         }
 
@@ -27,7 +25,8 @@ export async function GET(
         return new NextResponse(fileBuffer, {
             headers: {
                 'Content-Type': contentType,
-                'Cache-Control': 'public, max-age=31536000, immutable',
+                'Cache-Control': 'private, max-age=31536000, immutable',
+                'X-Content-Type-Options': 'nosniff',
             },
         });
 

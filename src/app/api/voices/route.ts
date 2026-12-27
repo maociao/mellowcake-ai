@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
         }
 
         const buffer = Buffer.from(await file.arrayBuffer());
-        const ext = path.extname(file.name);
+        const ext = /^\.[a-z0-9]{1,5}$/i.test(path.extname(file.name)) ? path.extname(file.name).toLowerCase() : '.wav';
         const filename = `${crypto.randomUUID()}${ext}`;
 
         // Ensure voices directory exists

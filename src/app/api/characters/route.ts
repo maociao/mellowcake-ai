@@ -3,6 +3,7 @@ import { characterService } from '@/services/character-service';
 import { lorebookService } from '@/services/lorebook-service';
 import path from 'path';
 import fs from 'fs';
+import { safeFileName } from '@/lib/safe-path';
 import { Logger } from '@/lib/logger';
 import { memoryService } from '@/services/memory-service';
 
@@ -29,7 +30,8 @@ export async function POST(request: NextRequest) {
             body.avatarPath.startsWith('/api/avatars/upload_') ||
             body.avatarPath.startsWith('/api/avatars/img_')
         )) {
-            const filename = body.avatarPath.replace('/api/avatars/', '');
+            const filename = safeFileName(body.avatarPath.replace('/api/avatars/', ''));
+            if (!filename) return new NextResponse('Invalid avatar path', { status: 400 });
             let tempPath = path.join(process.cwd(), 'public', 'temp', filename);
             let found = fs.existsSync(tempPath);
 

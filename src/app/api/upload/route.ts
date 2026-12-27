@@ -33,7 +33,9 @@ export async function POST(request: NextRequest) {
             fs.mkdirSync(saveDir, { recursive: true });
         }
 
-        const ext = path.extname(file.name) || '.png';
+        // Only picture extensions: the file is stored where the app serves files from.
+        const given = path.extname(file.name).toLowerCase();
+        const ext = ['.png', '.jpg', '.jpeg', '.gif', '.webp'].includes(given) ? given : '.png';
         const prefix = folder === 'personas' ? 'persona_' : 'upload_';
         const filename = `${prefix}${Date.now()}_${file.name.replace(/[^a-zA-Z0-9]/g, '_')}${ext}`;
         const filePath = path.join(saveDir, filename);

@@ -1,3 +1,4 @@
+import { fileInside, insidePublic } from '@/lib/safe-path';
 import { db } from '@/lib/db';
 import { characters, chatSessions, chatMessages, memories, characterVideos, personas, lorebooks } from '@/lib/db/schema';
 import { lorebookService } from './lorebook-service';
@@ -179,8 +180,11 @@ export const characterService = {
         await db.delete(characters).where(eq(characters.id, id));
 
         // 3. Delete Files
-        if (char?.avatarPath && char.avatarPath.startsWith('/')) {
-            const avatarFilePath = path.join(process.cwd(), 'public', char.avatarPath);
+        // /api/avatars/<file> is how pictures in public/characters are addressed.
+        const avatarFilePath = char?.avatarPath?.startsWith('/api/avatars/')
+            ? fileInside(path.join(process.cwd(), 'public', 'characters'), char.avatarPath.replace('/api/avatars/', ''))
+            : insidePublic(char?.avatarPath);
+        if (avatarFilePath) {
             if (fs.existsSync(avatarFilePath)) {
                 try { fs.unlinkSync(avatarFilePath); } catch (e) { Logger.error('Failed to delete avatar', e); }
             }
@@ -193,8 +197,8 @@ export const characterService = {
 
         for (const video of videos) {
             if (video.filePath) {
-                const videoPath = path.join(process.cwd(), 'public', video.filePath.startsWith('/') ? video.filePath.slice(1) : video.filePath);
-                if (fs.existsSync(videoPath)) {
+                const videoPath = insidePublic(video.filePath);
+                if (videoPath && fs.existsSync(videoPath)) {
                     try { fs.unlinkSync(videoPath); } catch (e) { Logger.error('Failed to delete video file', e); }
                 }
             }

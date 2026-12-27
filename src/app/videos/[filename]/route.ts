@@ -2,15 +2,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { fileInside } from '@/lib/safe-path';
 
 export async function GET(
     req: NextRequest,
     { params }: { params: Promise<{ filename: string }> }
 ) {
     const { filename } = await params;
-    const filePath = path.join(process.cwd(), 'public', 'videos', filename);
+    // The name comes from the URL: it may only ever pick a file inside public/videos.
+    const filePath = fileInside(path.join(process.cwd(), 'public', 'videos'), filename);
 
-    if (!fs.existsSync(filePath)) {
+    if (!filePath || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
         return new NextResponse('Video not found', { status: 404 });
     }
 
@@ -22,6 +24,9 @@ export async function GET(
         const parts = range.replace(/bytes=/, "").split("-");
         const start = parseInt(parts[0], 10);
         const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+        if (!(start >= 0 && end >= start && end < fileSize)) {
+            return new NextResponse('Range not satisfiable', { status: 416, headers: { 'Content-Range': `bytes */${fileSize}` } });
+        }
         const chunksize = (end - start) + 1;
         const file = fs.createReadStream(filePath, { start, end });
         const head = {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { characterService } from '@/services/character-service';
 import path from 'path';
 import fs from 'fs';
+import { safeFileName } from '@/lib/safe-path';
 import { Logger } from '@/lib/logger';
 import { memoryService } from '@/services/memory-service';
 
@@ -35,7 +36,8 @@ export async function PUT(
 
         // Handle Avatar Move (Temp -> Final)
         if (body.avatarPath && (body.avatarPath.startsWith('/api/avatars/avatar_') || body.avatarPath.startsWith('/api/avatars/upload_'))) {
-            const filename = body.avatarPath.replace('/api/avatars/', '');
+            const filename = safeFileName(body.avatarPath.replace('/api/avatars/', ''));
+            if (!filename) return new NextResponse('Invalid avatar path', { status: 400 });
             const tempPath = path.join(process.cwd(), 'public', 'temp', filename);
 
             if (fs.existsSync(tempPath)) {
@@ -113,7 +115,8 @@ export async function PATCH(
 
         // Handle Avatar Move (Temp -> Final)
         if (body.avatarPath && (body.avatarPath.startsWith('/api/avatars/avatar_') || body.avatarPath.startsWith('/api/avatars/upload_'))) {
-            const filename = body.avatarPath.replace('/api/avatars/', '');
+            const filename = safeFileName(body.avatarPath.replace('/api/avatars/', ''));
+            if (!filename) return new NextResponse('Invalid avatar path', { status: 400 });
             const tempPath = path.join(process.cwd(), 'public', 'temp', filename);
 
             if (fs.existsSync(tempPath)) {

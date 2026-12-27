@@ -19,6 +19,9 @@ const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR || ".next",
   reactCompiler: true,
   serverExternalPackages: ["better-sqlite3"],
+  // Every image is a local file shown as it is. Turning the optimizer off also closes
+  // /_next/image, which the app never used but which would fetch pictures on a visitor's behalf.
+  images: { unoptimized: true },
 };
 
 export default withPWA(nextConfig);
