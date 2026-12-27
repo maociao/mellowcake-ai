@@ -7,7 +7,7 @@ Type=simple
 User=%USER%
 WorkingDirectory=%COMFYUI_ROOT%
 # Assuming standard python3 usage or venv path provided as EXEC
-ExecStart=%PYTHON_EXEC% main.py --listen
+ExecStart=%PYTHON_EXEC% main.py --listen 127.0.0.1
 Restart=always
 RestartSec=10
 

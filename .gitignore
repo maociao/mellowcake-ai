@@ -76,3 +76,7 @@ public/characters/*
 public/personas/*
 public/temp/*
 scripts/*.service
+
+# Python bytecode caches
+__pycache__/
+*.pyc
