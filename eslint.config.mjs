@@ -28,6 +28,12 @@ const eslintConfig = defineConfig([
       // Existing uses, to be cleaned up one by one rather than in a single risky sweep.
       "@typescript-eslint/ban-ts-comment": "warn",
       "react-hooks/set-state-in-effect": "warn",
+      // React Compiler checks that arrived with eslint-config-next 16.5; the existing components
+      // (mainly the chat page) predate them.
+      "react-hooks/immutability": "warn",
+      "react-hooks/static-components": "warn",
+      "react-hooks/refs": "warn",
+      "react-hooks/purity": "warn",
     },
   },
 ]);

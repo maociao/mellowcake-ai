@@ -58,9 +58,6 @@ jobs:
     name: Dependency vulnerabilities
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Reported but not blocking until the known high and critical findings (Next.js and others)
-    # are upgraded away. Remove this line in that change so new ones fail the check.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
         with:
