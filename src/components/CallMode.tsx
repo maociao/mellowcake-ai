@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Image from 'next/image';
 import { readEventStream } from '@/lib/stream-client';
@@ -51,68 +51,80 @@ function pickMimeType(): string | undefined {
     return ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find(type => MediaRecorder.isTypeSupported(type));
 }
 
-/** How long the character stands still on the look picture between two idle loops. */
-const idlePause = () => 2000 + Math.random() * 2000;
-
 /**
  * Full-screen idle loops behind the call. Every loop of one look starts and ends on the same
  * picture, so one clip can follow another without a visible cut. Two stacked players take turns:
- * the hidden one already holds the next clip when the visible one ends. Between two loops the
- * finished one rests on its last frame, the look picture, for a few seconds.
+ * the one underneath already holds the next clip when the one on top ends.
+ *
+ * The next clip fades in on top while the finished one stays fully opaque underneath, so the
+ * picture never gets darker. Fading the finished one out as well lets the dark background show
+ * through half-way, which reads as a dip in brightness at the start of every loop.
  */
+const IDLE_FADE_MS = 250;
+
 function IdleBackdrop({ clips }: { clips: string[] }) {
     const players = [useRef<HTMLVideoElement>(null), useRef<HTMLVideoElement>(null)];
     const [sources, setSources] = useState([clips[0], clips[1 % clips.length]]);
     const [front, setFront] = useState(0);
     const position = useRef(0);
-    const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+    const mounted = useRef(true);
+    const reload = useRef<ReturnType<typeof setTimeout> | null>(null);
     const single = clips.length === 1;
 
     useEffect(() => {
-        const pending = timers.current;
-        return () => pending.forEach(clearTimeout);
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+            if (reload.current) clearTimeout(reload.current);
+        };
     }, []);
 
-    const later = (run: () => void, ms: number) => { timers.current.push(setTimeout(run, ms)); };
+    // Runs when the new player has moved on top, before the browser paints it: fade it in over
+    // the finished one.
+    useLayoutEffect(() => {
+        if (position.current === 0) return;
+        players[front].current?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: IDLE_FADE_MS, easing: 'ease-out' });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [front]);
 
     const handleEnded = (slot: number) => {
-        if (slot !== front) return;
-        later(() => {
-            if (single) {
-                const player = players[slot].current;
-                if (player) { player.currentTime = 0; void player.play().catch(() => {}); }
-                return;
-            }
-            const other = 1 - slot;
-            void players[other].current?.play().catch(() => {});
-            setFront(other);
+        if (single || slot !== front) return;
+        const other = 1 - slot;
+        const next = players[other].current;
+        if (!next) return;
+        // A finished or freshly loaded player starts from its first frame. The finished player
+        // keeps showing its last frame until the next one is really running.
+        void next.play().catch(() => {}).then(() => {
+            if (!mounted.current) return;
             position.current += 1;
             const upcoming = clips[(position.current + 1) % clips.length];
-            // Reload the player that just finished only after it has faded out.
-            later(() => {
+            setFront(other);
+            // The finished player is underneath now. Once it is fully covered, load the clip
+            // after this one into it.
+            reload.current = setTimeout(() => {
                 setSources(current => current.map((src, i) => (i === slot ? upcoming : src)));
-                const player = players[slot].current;
-                if (player) { player.pause(); player.currentTime = 0; }
-            }, 500);
-        }, idlePause());
+            }, IDLE_FADE_MS + 150);
+        });
     };
 
     return (
-        <div className="absolute inset-0 pointer-events-none select-none" aria-hidden>
+        <div className="absolute inset-0 isolate pointer-events-none select-none" aria-hidden>
             {(single ? [0] : [0, 1]).map(slot => (
                 <video
                     key={slot}
                     ref={players[slot]}
                     src={sources[slot]}
-                    autoPlay={slot === 0}
+                    // Only the player on top starts by itself; the other waits for its turn.
+                    autoPlay={slot === front}
+                    loop={single}
                     muted
                     playsInline
                     preload="auto"
                     onEnded={() => handleEnded(slot)}
-                    className={`absolute inset-0 w-full h-full object-cover sm:object-contain transition-opacity duration-300 ${slot === front ? 'opacity-100' : 'opacity-0'}`}
+                    className={`absolute inset-0 w-full h-full object-cover sm:object-contain ${slot === front ? 'z-[1]' : 'z-0'}`}
                 />
             ))}
-            <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent via-25% to-black/85" />
+            <div className="absolute inset-0 z-[2] bg-gradient-to-b from-black/50 via-transparent via-25% to-black/85" />
         </div>
     );
 }
