@@ -1148,6 +1148,18 @@ export default function ChatPage() {
         return finalPrompt;
     };
 
+    /**
+     * The character whose avatar should steer the face in a picture: only when the picture is of
+     * the character alone. With the persona in it too, both people would get the character's face.
+     */
+    const faceReferenceFor = (description: string): number | undefined => {
+        const text = description.toLowerCase();
+        const named = (name?: string) => Boolean(name?.trim()) && text.includes(name!.trim().toLowerCase().split(' ')[0]);
+        if (!character || !named(character.name)) return undefined;
+        if (named(personas.find(p => p.id === selectedPersonaId)?.name)) return undefined;
+        return character.id;
+    };
+
     const generateImageForMessage = async (messageId: number, description: string, tag: string) => {
         try {
             Logger.info(`Triggering auto-image generation for message ${messageId}: ${description}`);
@@ -1160,7 +1172,7 @@ export default function ChatPage() {
             const res = await fetch('/api/images/generate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ description: finalPrompt, type: 'message' })
+                body: JSON.stringify({ description: finalPrompt, type: 'message', characterId: faceReferenceFor(description) })
             });
 
             if (!res.ok) throw new Error('Failed to request generation');
@@ -1243,7 +1255,7 @@ export default function ChatPage() {
             const res = await fetch('/api/images/generate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ description: prompt, type: 'message' })
+                body: JSON.stringify({ description: prompt, type: 'message', characterId: faceReferenceFor(prompt) })
             });
 
             if (!res.ok) throw new Error('Failed to request generation');
