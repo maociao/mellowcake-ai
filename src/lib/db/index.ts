@@ -30,6 +30,7 @@ function ensureSchema() {
     addColumn('chat_sessions', 'last_diary_message_id', 'integer');
     addColumn('chat_sessions', 'last_profiled_message_id', 'integer');
     addColumn('chat_messages', 'via_call', 'integer DEFAULT 0');
+    addColumn('chat_messages', 'sources', 'text');
     addColumn('character_videos', 'kind', "text DEFAULT 'cover' NOT NULL");
     addColumn('character_videos', 'look_id', 'integer');
     addColumn('character_videos', 'enabled', 'integer DEFAULT 1');

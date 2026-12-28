@@ -71,6 +71,7 @@ export async function POST(request: NextRequest) {
                 lorebookNames: resolveLorebookNames(lorebooksOverride, session, character),
                 numPredict: llmOptions.num_predict || 200,
                 model: selectedModel,
+                webSearch: body.webSearch,
                 logger,
             });
 
@@ -78,7 +79,7 @@ export async function POST(request: NextRequest) {
             logger.startTimer('llm_generation');
             const stats: GenerationStats = {};
             const params = { ...llmOptions, num_ctx: built.numCtx, stop: [`\n${userName}:`] };
-            const { raw, messages: promptMessages } = await streamReply(selectedModel, built, params, stats, emit);
+            const { raw, messages: promptMessages, sources, searchQuery } = await streamReply(selectedModel, built, params, stats, emit);
             logger.endTimer('llm_generation');
             Logger.llm('regenerate', { messages: promptMessages, response: raw, model: selectedModel, stats });
 
@@ -92,8 +93,9 @@ export async function POST(request: NextRequest) {
                 model: selectedModel,
                 contextLimit: built.numCtx,
                 promptTokens: stats.promptTokens,
+                searchQuery,
             });
-            const updatedMessages = await chatService.addSwipe(messageId, responseContent, promptUsed);
+            const updatedMessages = await chatService.addSwipe(messageId, responseContent, promptUsed, sources);
             if (!updatedMessages) throw new Error('Failed to update message');
             logger.endTimer('postprocessing');
             logger.endTimer('total');

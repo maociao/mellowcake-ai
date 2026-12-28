@@ -84,6 +84,15 @@ function cleanup() {
         if (row.avatar_path) referencedImages.add(path.basename(row.avatar_path));
     });
 
+    // Look pictures are kept beside the avatars and are only named in the looks table.
+    // Without this they were deleted the night after they were made.
+    const hasLooks = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'character_looks'").get();
+    if (hasLooks) {
+        db.prepare('SELECT file_path FROM character_looks').all().forEach(row => {
+            if (row.file_path) referencedImages.add(path.basename(row.file_path));
+        });
+    }
+
     // 3. Cleanup Audio Cache
     const audioFiles = getAllFiles(AUDIO_CACHE_DIR);
     let audioDeleted = 0;

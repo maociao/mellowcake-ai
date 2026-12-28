@@ -244,6 +244,21 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                         <p className="text-xs text-gray-500 mt-1">Trims response to incomplete sentences beyond this length.</p>
                     </div>
 
+                    {/* Web search */}
+                    <div>
+                        <label className="flex items-center gap-3 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={settings.webSearch}
+                                onChange={(e) => settings.updateSettings({ webSearch: e.target.checked })}
+                                className="h-4 w-4"
+                            />
+                            <span className="text-sm font-medium text-gray-300">Web search</span>
+                            <HelpTooltip text="Characters can look things up on the internet when you ask, or when they need a fact they do not have. Needs search switched on in the server settings (WEB_SEARCH)." />
+                        </label>
+                        <p className="text-xs text-gray-500 mt-1">Search queries go to public search engines. Sources are listed under the reply.</p>
+                    </div>
+
                     <div className="pt-4 border-t border-gray-700">
                         <button
                             onClick={settings.resetSettings}

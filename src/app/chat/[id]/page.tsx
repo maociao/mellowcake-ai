@@ -28,6 +28,7 @@ interface Message {
     swipes?: string; // JSON string
     currentIndex?: number;
     audioPaths?: string; // JSON string array of paths
+    sources?: string | null; // JSON array, one item per swipe: [{title,url}] or null
     streaming?: boolean; // Placeholder while the reply is still being generated
     viaCall?: boolean; // Said during a voice call
 }
@@ -104,6 +105,8 @@ export default function ChatPage() {
     const busyRef = useRef(false);
     // Shown above the input when a reply did not arrive.
     const [replyNotice, setReplyNotice] = useState('');
+    // What the character is looking up right now, shown while the search runs.
+    const [searchingFor, setSearchingFor] = useState('');
     const resyncTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
     const sessionRef = useRef<number | null>(null);
 
@@ -115,7 +118,7 @@ export default function ChatPage() {
     const [editSessionName, setEditSessionName] = useState('');
 
     // LLM Settings
-    const { temperature, top_p, top_k, min_p, num_predict, trimLength, defaultShortTemperature, defaultLongTemperature, callSilenceSeconds, updateSettings } = useSettingsStore();
+    const { temperature, top_p, top_k, min_p, num_predict, trimLength, defaultShortTemperature, defaultLongTemperature, callSilenceSeconds, webSearch, updateSettings } = useSettingsStore();
     const [inCall, setInCall] = useState(false);
 
     // Settings State
@@ -840,7 +843,8 @@ export default function ChatPage() {
                     lorebooks: selectedLorebooks,
                     personaId: selectedPersonaId,
                     options: { temperature: effectiveTemp, top_p, top_k, min_p, num_predict },
-                    trimLength
+                    trimLength,
+                    webSearch
                 })
             });
             if (res.ok) {
@@ -849,7 +853,10 @@ export default function ChatPage() {
                 let updatedMsg;
                 try {
                     const done = await readEventStream(res, event => {
+                        if (event.type === 'reset') streamed = '';
+                        if (event.type === 'search') setSearchingFor(event.query);
                         if (event.type !== 'token') return;
+                        setSearchingFor('');
                         streamed += event.text;
                         const visible = visibleStreamText(streamed);
                         if (visible) setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, content: visible } : m)));
@@ -876,6 +883,7 @@ export default function ChatPage() {
             // The server may have saved the new version anyway.
             if (currentSessionId) void resyncAfterFailure(currentSessionId);
         } finally {
+            setSearchingFor('');
             busyRef.current = false;
             setIsLoading(false);
         }
@@ -1020,7 +1028,8 @@ export default function ChatPage() {
                         min_p,
                         num_predict
                     },
-                    trimLength
+                    trimLength,
+                    webSearch
                 }),
             });
 
@@ -1035,7 +1044,14 @@ export default function ChatPage() {
                         newMessages[newMessages.length - 1] = event.message;
                         return newMessages;
                     });
+                } else if (event.type === 'reset') {
+                    // The character decided to look something up: what it had begun to say is dropped.
+                    streamed = '';
+                    setMessages(prev => prev.filter(m => !m.streaming));
+                } else if (event.type === 'search') {
+                    setSearchingFor(event.query);
                 } else if (event.type === 'token') {
+                    setSearchingFor('');
                     streamed += event.text;
                     const visible = visibleStreamText(streamed);
                     if (!visible) return;
@@ -1062,6 +1078,7 @@ export default function ChatPage() {
             setMessages(prev => prev.filter(m => !m.streaming));
             void resyncAfterFailure(currentSessionId, pass ? undefined : userMessage.content, savedBefore);
         } finally {
+            setSearchingFor('');
             busyRef.current = false;
             setIsLoading(false);
         }
@@ -2278,6 +2295,23 @@ export default function ChatPage() {
                                     {formatMessage(msg.content, msg)}
                                 </div>
 
+                                {(() => {
+                                    // Pages a reply drew on, for the swipe being shown.
+                                    let list: { title: string; url: string }[] | null = null;
+                                    try { list = msg.sources ? JSON.parse(msg.sources)?.[msg.currentIndex || 0] ?? null : null; } catch { /* ignore */ }
+                                    if (!Array.isArray(list) || list.length === 0) return null;
+                                    return (
+                                        <div className="mt-2 pt-2 border-t border-white/10 text-xs text-white/60">
+                                            <span className="mr-1">Sources:</span>
+                                            {list.filter(s => typeof s?.url === 'string' && s.url.startsWith('https://')).map((s, i) => (
+                                                <a key={i} href={s.url} target="_blank" rel="noopener noreferrer nofollow" className="underline hover:text-white mr-2" title={s.url}>
+                                                    {(() => { try { return new URL(s.url).hostname.replace(/^www\./, ''); } catch { return 'link'; } })()}
+                                                </a>
+                                            ))}
+                                        </div>
+                                    );
+                                })()}
+
                                 {msg.viaCall && (
                                     <div className="mt-1 flex items-center gap-1 text-[10px] text-white/60" title="Said during a voice call">
                                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-3 h-3" aria-hidden="true">
@@ -2473,6 +2507,7 @@ export default function ChatPage() {
                         min_p,
                     }}
                     trimLength={trimLength}
+                    webSearch={webSearch}
                     silenceSeconds={callSilenceSeconds ?? 5}
                     onSilenceSecondsChange={seconds => updateSettings({ callSilenceSeconds: seconds })}
                     onUserMessage={message => setMessages(prev => [...prev, message])}
@@ -2484,6 +2519,12 @@ export default function ChatPage() {
 
             {/* Input Area */}
             <div className="p-3 bg-gray-800 border-t border-gray-700 relative">
+                {searchingFor && (
+                    <div role="status" className="mb-2 px-3 py-2 rounded bg-blue-900/30 border border-blue-700/40 text-sm text-blue-100 flex items-center gap-3">
+                        <div className="animate-spin h-4 w-4 border-2 border-blue-300 border-t-transparent rounded-full shrink-0"></div>
+                        <span className="truncate">Searching the web for “{searchingFor}”…</span>
+                    </div>
+                )}
                 {replyNotice && (
                     <div role="status" className="mb-2 px-3 py-2 rounded bg-yellow-900/40 border border-yellow-700/50 text-sm text-yellow-100 flex items-start gap-3">
                         <span className="flex-1">{replyNotice}</span>

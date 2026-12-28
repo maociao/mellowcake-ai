@@ -98,7 +98,7 @@ Task: Write an engaging opening message to start this conversation. Be true to y
             .orderBy(desc(chatSessions.updatedAt));
     },
 
-    async addMessage(sessionId: number, role: 'user' | 'assistant' | 'system', content: string, promptUsed?: string, name?: string, viaCall = false) {
+    async addMessage(sessionId: number, role: 'user' | 'assistant' | 'system', content: string, promptUsed?: string, name?: string, viaCall = false, sources: unknown[] | null = null) {
         // Update session timestamp & increment user turn count
         const updateData: any = { updatedAt: new Date().toISOString() };
 
@@ -119,10 +119,11 @@ Task: Write an engaging opening message to start this conversation. Be true to y
             viaCall,
             swipes: JSON.stringify([content]),
             currentIndex: 0,
+            sources: sources ? JSON.stringify([sources]) : null,
         }).returning();
     },
 
-    async addSwipe(messageId: number, content: string, promptUsed?: string) {
+    async addSwipe(messageId: number, content: string, promptUsed?: string, sources: unknown[] | null = null) {
         const msg = await db.select().from(chatMessages).where(eq(chatMessages.id, messageId)).get();
         if (!msg) return null;
 
@@ -130,10 +131,19 @@ Task: Write an engaging opening message to start this conversation. Be true to y
         swipes.push(content);
         const newIndex = swipes.length - 1;
 
+        // One entry per swipe, like the audio paths.
+        let allSources: unknown[] = [];
+        try { allSources = msg.sources ? JSON.parse(msg.sources) : []; } catch { /* start again */ }
+        if (sources || allSources.length > 0) {
+            for (let i = 0; i < newIndex; i++) allSources[i] = allSources[i] ?? null;
+            allSources[newIndex] = sources;
+        }
+
         return await db.update(chatMessages)
             .set({
                 swipes: JSON.stringify(swipes),
                 currentIndex: newIndex,
+                sources: allSources.length > 0 ? JSON.stringify(allSources) : null,
                 content: content, // Set current content to the new swipe
                 promptUsed: promptUsed || msg.promptUsed
             })
@@ -227,6 +237,16 @@ Task: Write an engaging opening message to start this conversation. Be true to y
             }
         }
 
+        // Sources are kept per swipe as well.
+        let sources: unknown[] | null = null;
+        try {
+            const parsed = msg.sources ? JSON.parse(msg.sources) : null;
+            if (Array.isArray(parsed)) {
+                if (swipeIndex < parsed.length) parsed.splice(swipeIndex, 1);
+                sources = parsed.some(Boolean) ? parsed : null;
+            }
+        } catch { /* drop unreadable sources */ }
+
         // Determine new Current Index
         let newIndex = msg.currentIndex || 0;
         // If we deleted the current or a previous item, we need to adjust or clamp the index
@@ -246,7 +266,8 @@ Task: Write an engaging opening message to start this conversation. Be true to y
                 swipes: JSON.stringify(swipes),
                 currentIndex: newIndex,
                 content: swipes[newIndex],
-                audioPaths: JSON.stringify(audioPaths)
+                audioPaths: JSON.stringify(audioPaths),
+                sources: sources ? JSON.stringify(sources) : null
             })
             .where(eq(chatMessages.id, messageId))
             .returning();

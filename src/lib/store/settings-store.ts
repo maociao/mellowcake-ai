@@ -12,6 +12,8 @@ interface LLMSettings {
     defaultLongTemperature: number;
     /** Call mode: seconds of silence before what you said is sent. */
     callSilenceSeconds: number;
+    /** Let characters look things up on the internet (only when the server has search switched on). */
+    webSearch: boolean;
 }
 
 interface SettingsState extends LLMSettings {
@@ -29,6 +31,7 @@ const DEFAULT_SETTINGS: LLMSettings = {
     defaultShortTemperature: 0.7,
     defaultLongTemperature: 1.12,
     callSilenceSeconds: 5,
+    webSearch: true,
 };
 
 export const useSettingsStore = create<SettingsState>()(

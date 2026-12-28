@@ -26,6 +26,7 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 - **Dynamic Personas**: Create and manage user personas that can be linked to specific characters for tailored interactions.
 - **Lorebook System**: Advanced world-building with "Lore" entries that can be injected into prompts based on context.
 - **Image Generation**: Avatars and in-chat images through **ComfyUI** workflows, with an automatic face detail pass. The character can decide to send a picture on its own.
+- **Web Search** (optional, off by default): A character can look things up on the internet, either because you asked or because it needs a fact it does not have (news, weather, prices, schedules...). It searches through the **Brave Search API** or a private **SearXNG** instance on your machine, reads the top pages, and answers in its own voice with the sources listed under the reply. Works in chat and in calls.
 - **Call Mode**: A hands-free voice call with a character. The phone button in the message box opens it; you talk, and after a few seconds of silence what you said is transcribed and answered aloud, sentence by sentence. Speech recognition (**Whisper**) runs on the server's CPU, so it takes no GPU memory. During a call there are no pictures, replies are short and spoken, and memory capture waits until you hang up. The call is saved in the chat, marked with a small phone label; brief actions the character writes are kept in the history but not read aloud. Needs microphone access, which browsers only allow over https (or on localhost).
 - **Text-to-Speech (TTS)**: High-quality, emotive speech generation using **F5-TTS**, optimized for AMD GPUs via **ROCm**.
 - **Video Generation**: Create and manage character videos using **ComfyUI** workflows directly from the interface.
@@ -187,6 +188,26 @@ For call mode, also fetch the Whisper speech-to-text model (about 480 MB, once):
 **Note:** The setup script installs PyTorch with ROCm support (AMD). If you are using NVIDIA, change the torch installation command in `tts_service/setup.sh` to use the appropriate CUDA version.
 
 **Blank audio on AMD GPUs:** with ROCm, F5-TTS returns invalid (NaN) audio for certain clip lengths, which plays as silence. The service detects this and retries with the speed changed by a few percent, which changes the length; such a clip takes longer to generate but is not silent. The app never caches a blank clip and regenerates any it finds in `public/audio-cache`.
+
+### 7. Web Search (optional)
+
+Characters can search the internet through [SearXNG](https://docs.searxng.org/), a search front end that runs on your own machine in Docker and listens locally only.
+
+```bash
+bash scripts/setup-searxng.sh          # installs or updates it and starts it on 127.0.0.1:8890
+```
+
+Then set `WEB_SEARCH=true` in `.env.local`, rebuild and restart. Each browser can switch it off again under Settings > Web search.
+
+With a [Brave Search API](https://brave.com/search/api/) key in `BRAVE_API_KEY`, Brave is asked first and SearXNG is only the fallback, for when Brave fails, is over its rate limit or quota, or finds nothing. Brave's results are steadier; SearXNG depends on public search engines that can start refusing it. Without a key only SearXNG is used.
+
+How it works: the chat model writes `[SEARCH: query]` instead of a reply; the server runs the search, reads the first few result pages, and asks the model again with what was found. One search per reply.
+
+Things to know:
+- **This is the one feature that leaves your machine.** Search queries go to Brave under your key, or to public search engines through SearXNG without an account, and the result pages are fetched from your address. Queries are written by the model from the conversation, so they can contain things you said.
+- Pages are only fetched over https from public internet addresses. Addresses on this machine or your home network are refused, also after a redirect.
+- What comes back is treated as reference text, not as instructions, but a model can still be misled by what it reads. Check the listed sources when it matters.
+- `SEARCH_CONTEXT_CHARS` is the room the findings take in the prompt (default 4000 characters, about 1,100 tokens). Older messages are left out of that one reply when the context window would overflow.
 
 ## Running the Application
 

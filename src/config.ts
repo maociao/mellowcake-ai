@@ -38,6 +38,18 @@ export const CONFIG = {
     COMFY_IMAGE_MODEL: process.env.COMFY_IMAGE_MODEL || 'realcartoonRealistic_v17.safetensors',
     // How strongly the avatar steers the face in chat pictures (0 switches it off, about 1 is the useful maximum).
     COMFY_FACE_WEIGHT: Number(process.env.COMFY_FACE_WEIGHT ?? 0.75),
+    // Internet search for characters. Needs the SearXNG service from scripts/setup-searxng.sh.
+    WEB_SEARCH: process.env.WEB_SEARCH === 'true',
+    // With a Brave Search API key, Brave is asked first and SearXNG only when Brave fails.
+    BRAVE_API_KEY: (process.env.BRAVE_API_KEY || '').trim(),
+    SEARCH_URL: (process.env.SEARCH_URL || 'http://127.0.0.1:8890').replace(/\/+$/, ''),
+    // How many result pages are opened and read, how many results are listed in all, and how
+    // much text (in characters, about 3.5 per token) the findings may take up in the prompt.
+    SEARCH_PAGES: Math.max(0, Number(process.env.SEARCH_PAGES ?? 3)),
+    SEARCH_RESULTS: Math.max(1, Number(process.env.SEARCH_RESULTS ?? 5)),
+    SEARCH_CONTEXT_CHARS: Math.max(500, Number(process.env.SEARCH_CONTEXT_CHARS ?? 4000)),
+    SEARCH_TIMEOUT_MS: 15_000,
+    SEARCH_PAGE_TIMEOUT_MS: 8_000,
     // Generated recordings and pictures that no message or character uses are deleted once they
     // are this many days old. 0 keeps everything.
     CLEANUP_AFTER_DAYS: Number(process.env.CLEANUP_AFTER_DAYS ?? 7),

@@ -70,6 +70,7 @@ export async function POST(request: NextRequest) {
                 numPredict: llmOptions.num_predict || 200,
                 model: selectedModel,
                 callMode,
+                webSearch: body.webSearch,
                 logger,
             });
 
@@ -77,7 +78,7 @@ export async function POST(request: NextRequest) {
             logger.startTimer('llm_generation');
             const stats: GenerationStats = {};
             const params = { ...llmOptions, num_ctx: built.numCtx, stop: [`\n${userName}:`] };
-            const { raw, messages: promptMessages } = await streamReply(selectedModel, built, params, stats, emit);
+            const { raw, messages: promptMessages, sources, searchQuery } = await streamReply(selectedModel, built, params, stats, emit);
             logger.endTimer('llm_generation');
             Logger.llm(passTurn ? 'chat-pass' : 'chat', { messages: promptMessages, response: raw, model: selectedModel, stats });
 
@@ -97,8 +98,9 @@ export async function POST(request: NextRequest) {
                 model: selectedModel,
                 contextLimit: built.numCtx,
                 promptTokens: stats.promptTokens,
+                searchQuery,
             });
-            const [assistantMsg] = await chatService.addMessage(sessionId, 'assistant', responseContent, promptUsed, character.name, callMode);
+            const [assistantMsg] = await chatService.addMessage(sessionId, 'assistant', responseContent, promptUsed, character.name, callMode, sources);
             logger.endTimer('postprocessing');
             logger.endTimer('total');
             logger.flush();

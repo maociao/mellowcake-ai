@@ -45,6 +45,8 @@ export interface BuildContextInput {
     passStyle?: 'continue' | 'nudge';
     /** Voice call: replies are spoken aloud, so they must be short and contain speech only. */
     callMode?: boolean;
+    /** The character may ask for an internet search by writing a [SEARCH: ...] tag. */
+    webSearch?: boolean;
     now?: Date;
 }
 
@@ -102,6 +104,7 @@ export function formatTimeAgo(date: Date, now: Date = new Date()): string {
 export function cleanMessageContent(content: string): string {
     return (content || '')
         .replace(/\[GENERATE_IMAGE:.*?\]/g, '') // generation tags
+        .replace(/\[SEARCH:[^\]\n]*\]?/gi, '') // search requests
         .replace(/!\[.*?\]\(.*?\)/g, '') // markdown images
         .trim();
 }
@@ -110,6 +113,12 @@ const IMAGE_GEN_INSTRUCTION = `[Image Generation]
 You can generate an image to illustrate the current scene, an object, or your appearance. To do this, include the following tag at the end of your response:
 [GENERATE_IMAGE: <very detailed visual description of characters, clothing, objects, setting, and lighting>]
 Use this feature when the user asks for a picture OR on your own initiative if the moment merits a visual aid (e.g. changing clothes, entering a new location, showing an item). Use commas to separate details and parentheses to group related details. Do not use character names, just use descriptions of their appearance. Do not ask for permission, just do it.`;
+
+const webSearchInstruction = (userName: string) => `[Web Search]
+You can look things up on the internet. Do it when ${userName} asks you to search for or look up something, or when a proper answer needs facts you do not have or that may have changed: news and current events, weather, prices, schedules, sports results, recent releases, or specific facts about real people, places, products and organisations.
+To search, reply with ONLY this tag and nothing else:
+[SEARCH: <short search query>]
+You then receive the results and answer ${userName} in your own voice. Do not search for things you already know, for anything about yourself, your relationship or this story, or for small talk. Never pretend to have searched, and never make up results.`;
 
 function describe(name: string, c: DBCharacter, replace: (t: string) => string): string {
     const parts: string[] = [];
@@ -217,6 +226,7 @@ export const contextManager = {
 
         // No pictures during a voice call.
         if (mode === 'chat' && !input.callMode) sys.push(`\n${IMAGE_GEN_INSTRUCTION}`);
+        if (mode === 'chat' && input.webSearch) sys.push(`\n${webSearchInstruction(userName)}`);
 
         const summary = (input.summary || '').trim();
         if (summary) {
