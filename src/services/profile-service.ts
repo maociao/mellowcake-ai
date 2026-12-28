@@ -46,6 +46,7 @@ export const profileService = {
     },
 
     /** Folds a new slice of conversation into the profile. Keeps the old profile on any doubt. */
+    /** Returns false when the notes could not be brought up to date and the messages should be tried again. */
     async updateFromTranscript(
         characterId: number,
         personaId: number | null | undefined,
@@ -53,13 +54,13 @@ export const profileService = {
         userName: string,
         messages: TranscriptMessage[]
     ) {
-        if (!CONFIG.RELATIONSHIP_PROFILE || messages.length === 0) return null;
+        if (!CONFIG.RELATIONSHIP_PROFILE || messages.length === 0) return true;
 
         const transcript = messages
             .map(m => `${m.name || (m.role === 'user' ? userName : characterName)}: ${cleanMessageContent(m.content)}`)
             .filter(line => !line.endsWith(': '))
             .join('\n');
-        if (!transcript.trim()) return null;
+        if (!transcript.trim()) return true;
 
         const current = await this.getContent(characterId, personaId);
         const today = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
@@ -101,22 +102,23 @@ UPDATED NOTES:`;
             const start = raw.indexOf('## About');
             if (start === -1 || !raw.includes('## Relationship')) {
                 Logger.warn('[Profile] Model output did not match the expected format; keeping previous profile.');
-                return null;
+                return false;
             }
             let updated = raw.slice(start).trim();
             // A collapse to almost nothing is a failed rewrite, not new information.
             if (current.length > 400 && updated.length < current.length * 0.4) {
                 Logger.warn('[Profile] Rewrite lost most of the profile; keeping previous profile.');
-                return null;
+                return false;
             }
             if (updated.length > MAX_PROFILE_CHARS) {
                 updated = updated.slice(0, updated.lastIndexOf('\n', MAX_PROFILE_CHARS)).trim();
             }
             Logger.info(`[Profile] Updated profile for character ${characterId} / persona ${personaId || 0} (${updated.length} chars)`);
-            return await this.set(characterId, personaId, updated);
+            await this.set(characterId, personaId, updated);
+            return true;
         } catch (error) {
             Logger.error('[Profile] Failed to update profile:', error);
-            return null;
+            return false;
         }
     },
 };

@@ -11,6 +11,7 @@ import { useSettingsStore } from '@/lib/store/settings-store';
 import { Logger } from '@/lib/logger';
 import { stripImageCommands } from '@/lib/text-utils';
 import { readEventStream, visibleStreamText } from '@/lib/stream-client';
+import { waitForImage, isAbort } from '@/lib/image-job';
 import CallMode from '@/components/CallMode';
 import { RelationshipPanel } from '@/components/RelationshipPanel';
 import { MemoryEditor } from '@/components/MemoryEditor';
@@ -92,10 +93,19 @@ export default function ChatPage() {
     const router = useRouter();
 
     const [character, setCharacter] = useState<CharacterDetails | null>(null);
+    // The latest character for handlers that were created before it loaded.
+    const characterRef = useRef<CharacterDetails | null>(null);
+    characterRef.current = character;
     const [allCharacters, setAllCharacters] = useState<CharacterDetails[]>([]);
     const [messages, setMessages] = useState<Message[]>([]);
     const [input, setInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
+    // isLoading only changes on the next render; this stops a second tap that lands before it.
+    const busyRef = useRef(false);
+    // Shown above the input when a reply did not arrive.
+    const [replyNotice, setReplyNotice] = useState('');
+    const resyncTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+    const sessionRef = useRef<number | null>(null);
 
     // Session State
     const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -306,9 +316,9 @@ export default function ChatPage() {
                     setSessions(sessionsData);
 
                     if (!currentSessionId && sessionsData.length > 0) {
-                        selectSession(sessionsData[0].id);
+                        selectSession(sessionsData[0].id, charData);
                     } else if (!currentSessionId) {
-                        createNewSession();
+                        createNewSession(charData);
                     }
                 }
             }
@@ -335,8 +345,13 @@ export default function ChatPage() {
         loadData();
     }, [characterId]);
 
-    const selectSession = async (sessionId: number) => {
+    // `loaded` is the character when it has only just been fetched and is not in state yet.
+    const selectSession = async (sessionId: number, loaded?: CharacterDetails) => {
+        const character = loaded || characterRef.current;
         setCurrentSessionId(sessionId);
+        sessionRef.current = sessionId;
+        stopResync();
+        setReplyNotice('');
         setShowSessions(false);
         try {
             const res = await fetch(`/api/chats/${sessionId}`);
@@ -376,7 +391,7 @@ export default function ChatPage() {
         }
     };
 
-    const createNewSession = async () => {
+    const createNewSession = async (loaded?: CharacterDetails) => {
         try {
             const res = await fetch('/api/chats', {
                 method: 'POST',
@@ -390,7 +405,7 @@ export default function ChatPage() {
             if (res.ok) {
                 const newSession = await res.json();
                 setSessions(prev => [newSession, ...prev]);
-                await selectSession(newSession.id);
+                await selectSession(newSession.id, loaded);
             }
         } catch (e) {
             Logger.error('Failed to create session', e);
@@ -480,7 +495,8 @@ export default function ChatPage() {
                     alert('Reflection completed but no new insights were saved: ' + (data.error || 'Unknown reason'));
                 }
             } else {
-                alert('Failed to trigger reflection');
+                const data = await res.json().catch(() => null);
+                alert('No reflection was saved: ' + (data?.error || 'the request failed'));
             }
         } catch (e) {
             Logger.error('Reflection error', e);
@@ -749,8 +765,67 @@ export default function ChatPage() {
 
 
 
+    const stopResync = () => {
+        resyncTimers.current.forEach(clearTimeout);
+        resyncTimers.current = [];
+    };
+
+    /** Replaces the messages on screen with what the server has. Returns them, or null if that failed. */
+    const reloadMessages = async (sessionId: number): Promise<Message[] | null> => {
+        try {
+            const res = await fetch(`/api/chats/${sessionId}`);
+            if (!res.ok) return null;
+            const data = await res.json();
+            if (sessionRef.current !== sessionId) return null;
+            setMessages(data.messages);
+            return data.messages;
+        } catch {
+            return null;
+        }
+    };
+
+    /**
+     * A reply that failed on the way may still be finished and saved by the server. Show what
+     * the server has now, and look again a few times in case the reply lands later, so the
+     * screen and the saved chat cannot drift apart.
+     */
+    const resyncAfterFailure = async (sessionId: number, sentText?: string, savedBefore: number = 0) => {
+        stopResync();
+        const saved = await reloadMessages(sessionId);
+        if (!saved) {
+            setReplyNotice('The reply did not arrive and the chat could not be reloaded. Check the connection and reload the page.');
+            return;
+        }
+        const last = saved[saved.length - 1];
+        // More saved messages than before the send means the message got through.
+        const delivered = !sentText || saved.length > savedBefore;
+        if (!delivered) {
+            // The message never reached the server: give the text back instead of losing it.
+            setInput(current => current || sentText);
+            setReplyNotice('Your message was not sent. It is back in the box; send it again.');
+            return;
+        }
+        if (last?.role === 'assistant' && sentText) {
+            setReplyNotice('');
+            return;
+        }
+        setReplyNotice('The reply did not arrive. If it is still being written it will appear here.');
+        for (const delay of [5000, 15000, 30000, 60000, 120000]) {
+            resyncTimers.current.push(setTimeout(async () => {
+                if (sessionRef.current !== sessionId || busyRef.current) return;
+                const now = await reloadMessages(sessionId);
+                if (now && now.length > saved.length) {
+                    stopResync();
+                    setReplyNotice('');
+                }
+            }, delay));
+        }
+    };
+
     const handleRegenerate = async (messageId: number) => {
-        if (isLoading) return;
+        if (busyRef.current || isLoading) return;
+        busyRef.current = true;
+        setReplyNotice('');
         setIsLoading(true);
         try {
             const effectiveTemp = responseStyle === 'short'
@@ -798,7 +873,10 @@ export default function ChatPage() {
             }
         } catch (e) {
             Logger.error('Failed to regenerate', e);
+            // The server may have saved the new version anyway.
+            if (currentSessionId) void resyncAfterFailure(currentSessionId);
         } finally {
+            busyRef.current = false;
             setIsLoading(false);
         }
     };
@@ -901,8 +979,12 @@ export default function ChatPage() {
 
     // pass = true sends no message of your own: the character takes another turn.
     const sendMessage = async (pass: boolean = false) => {
-        if (isLoading || !currentSessionId) return;
+        if (busyRef.current || isLoading || !currentSessionId) return;
         if (pass ? messages.length === 0 : !input.trim()) return;
+        busyRef.current = true;
+        stopResync();
+        setReplyNotice('');
+        const savedBefore = messages.filter(m => m.id).length;
 
         const currentPersona = personas.find(p => p.id === selectedPersonaId);
         const userMessage: Message = {
@@ -977,8 +1059,10 @@ export default function ChatPage() {
             }
         } catch (error) {
             Logger.error('Error sending message:', error);
-            setMessages(prev => [...prev.filter(m => !m.streaming), { role: 'assistant', content: 'Error: Failed to get response.' }]);
+            setMessages(prev => prev.filter(m => !m.streaming));
+            void resyncAfterFailure(currentSessionId, pass ? undefined : userMessage.content, savedBefore);
         } finally {
+            busyRef.current = false;
             setIsLoading(false);
         }
     };
@@ -1020,8 +1104,13 @@ export default function ChatPage() {
 
             if (res.ok) {
                 const blob = await res.blob();
+                // A clip asked for earlier may have started while this one was being made.
+                audioRef.current?.pause();
+                if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
                 const url = URL.createObjectURL(blob);
+                audioUrlRef.current = url;
                 const audio = new Audio(url);
+                audioRef.current = audio;
 
                 audio.onplay = () => {
                     setIsPlaying(true);
@@ -1064,7 +1153,8 @@ export default function ChatPage() {
 
 
     const handleImpersonate = async () => {
-        if (isLoading || !currentSessionId) return;
+        if (busyRef.current || isLoading || !currentSessionId) return;
+        busyRef.current = true;
         setIsLoading(true);
         try {
             const effectiveTemp = responseStyle === 'short'
@@ -1093,16 +1183,36 @@ export default function ChatPage() {
         } catch (e) {
             Logger.error('Failed to impersonate', e);
         } finally {
+            busyRef.current = false;
             setIsLoading(false);
         }
     };
 
     // --- Image Generation Logic ---
     const processingImages = useRef<Set<number>>(new Set());
+    // Pictures that could not be made, by message. They wait for the Retry button: trying again
+    // on every screen update would queue job after job while the picture service is failing.
+    const [failedImages, setFailedImages] = useState<Record<number, string>>({});
+    const failedImagesRef = useRef(failedImages);
+    failedImagesRef.current = failedImages;
+    // Stops every picture wait when the page is left.
+    const imageWaits = useRef<AbortController | null>(null);
+    const audioRef = useRef<HTMLAudioElement | null>(null);
+    const audioUrlRef = useRef<string | null>(null);
+
+    useEffect(() => {
+        imageWaits.current = new AbortController();
+        return () => {
+            imageWaits.current?.abort();
+            resyncTimers.current.forEach(clearTimeout);
+            audioRef.current?.pause();
+            if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+        };
+    }, []);
 
     useEffect(() => {
         messages.forEach(msg => {
-            if (msg.role === 'assistant' && msg.id && !processingImages.current.has(msg.id)) {
+            if (msg.role === 'assistant' && msg.id && !processingImages.current.has(msg.id) && !(msg.id in failedImagesRef.current)) {
                 // Check for [GENERATE_IMAGE: ...] tag
                 const match = msg.content.match(/\[GENERATE_IMAGE:\s*(.+?)\]/);
                 if (match) {
@@ -1113,7 +1223,40 @@ export default function ChatPage() {
                 }
             }
         });
-    }, [messages]);
+    }, [messages, failedImages]);
+
+    const retryImage = (messageId: number) => setFailedImages(current => {
+        const next = { ...current };
+        delete next[messageId];
+        return next;
+    });
+
+    /** Queues a picture and waits for it. Resolves with its path. */
+    const makeImage = async (description: string, characterId?: number): Promise<string> => {
+        const res = await fetch('/api/images/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ description, type: 'message', characterId }),
+        });
+        if (!res.ok) throw new Error('The picture service refused the request');
+        const { promptId } = await res.json();
+        return waitForImage(promptId, { signal: imageWaits.current?.signal });
+    };
+
+    /** Swaps one piece of a message's text for another, on screen and in the database. */
+    const replaceInMessage = (messageId: number, from: string, to: string) => {
+        setMessages(prev => {
+            const msg = prev.find(m => m.id === messageId);
+            if (!msg) return prev;
+            const newContent = msg.content.replace(from, to);
+            fetch(`/api/messages/${messageId}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ content: newContent })
+            }).catch(e => Logger.error('Failed to save image to message', e));
+            return prev.map(m => m.id === messageId ? { ...m, content: newContent } : m);
+        });
+    };
 
     const getEnhancedPrompt = (description: string) => {
         let finalPrompt = description;
@@ -1163,144 +1306,29 @@ export default function ChatPage() {
     const generateImageForMessage = async (messageId: number, description: string, tag: string) => {
         try {
             Logger.info(`Triggering auto-image generation for message ${messageId}: ${description}`);
-
-            // Enhance prompt
-            const finalPrompt = getEnhancedPrompt(description);
-            Logger.debug(`Enhanced prompt with character details: ${finalPrompt}`);
-
-            // 1. Call Generate API
-            const res = await fetch('/api/images/generate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ description: finalPrompt, type: 'message', characterId: faceReferenceFor(description) })
-            });
-
-            if (!res.ok) throw new Error('Failed to request generation');
-
-            const { promptId } = await res.json();
-
-            // 2. Poll for completion
-            const poll = setInterval(async () => {
-                try {
-                    const statusRes = await fetch(`/api/images/status?promptId=${promptId}`);
-                    const statusData = await statusRes.json();
-
-                    if (statusData.status === 'completed' && statusData.imagePath) {
-                        clearInterval(poll);
-
-                        // 3. Update Message Content
-                        // Replace tag with markdown image syntax
-                        // We need the latest state of the message to safely replace
-                        const updateRes = await fetch(`/api/messages/${messageId}`, {
-                            method: 'GET' // Or assume we have content. Better to fetch fresh or use state if consistent.
-                        });
-                        // Actually, let's just use a direct patch with replacement on the current message content we have in memory?
-                        // No, concurrency. Best to fetch latest, replace, then patch.
-                        // Ideally backend handles this, but we are doing client-side orchestration.
-
-                        // Simple approach: Use the state's content for this ID
-                        setMessages(prev => {
-                            const msg = prev.find(m => m.id === messageId);
-                            if (!msg) return prev;
-
-                            const newContent = msg.content.replace(tag, `![${description}](${statusData.imagePath})`);
-
-                            // Async update DB
-                            fetch(`/api/messages/${messageId}`, {
-                                method: 'PATCH',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ content: newContent })
-                            }).catch(e => Logger.error('Failed to save image to message', e));
-
-                            return prev.map(m => m.id === messageId ? { ...m, content: newContent } : m);
-                        });
-
-                        processingImages.current.delete(messageId);
-
-                    } else if (statusData.status === 'failed') {
-                        clearInterval(poll);
-                        Logger.error('Image generation failed');
-                        processingImages.current.delete(messageId);
-                    }
-                } catch (e) {
-                    Logger.error('Polling error', e);
-                    clearInterval(poll);
-                    processingImages.current.delete(messageId);
-                }
-            }, 3000);
-
+            const imagePath = await makeImage(getEnhancedPrompt(description), faceReferenceFor(description));
+            replaceInMessage(messageId, tag, `![${description}](${imagePath})`);
         } catch (e) {
+            if (isAbort(e)) return;
             Logger.error('Image generation error', e);
+            setFailedImages(current => ({ ...current, [messageId]: e instanceof Error ? e.message : 'The picture could not be made' }));
+        } finally {
             processingImages.current.delete(messageId);
         }
     };
 
-
     const triggerImageRegeneration = async (messageId: number, prompt: string, oldUrl: string) => {
         if (processingImages.current.has(messageId)) return;
         processingImages.current.add(messageId);
-
-        // Force update UI to show spinner? 
-        // We can use a temporary state or just rely on processingImages ref + forceUpdate or wait for poll
-        // But processingImages is a Ref, doesn't trigger render.
-        // Let's rely on the image placeholder replacement?
-        // Actually, we want to replace the current image with a spinner or overlay.
-        // But we can't easily modify the content string to a spinner tag easily without potentially messing up.
-        // Strategy: Just start generation. The UI buttons can show "Generating..." based on state.
-        // I'll add a state `generatingImages` Map<string, boolean> (key: msgId-imgUrl) to track specific image gen?
-        // Or just use `processingImages` set (msgId).
-
         try {
             Logger.info(`Regenerating image for message ${messageId}`);
-            const res = await fetch('/api/images/generate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ description: prompt, type: 'message', characterId: faceReferenceFor(prompt) })
-            });
-
-            if (!res.ok) throw new Error('Failed to request generation');
-            const { promptId } = await res.json();
-
-            // Poll
-            const poll = setInterval(async () => {
-                try {
-                    const statusRes = await fetch(`/api/images/status?promptId=${promptId}`);
-                    const statusData = await statusRes.json();
-
-                    if (statusData.status === 'completed' && statusData.imagePath) {
-                        clearInterval(poll);
-
-                        setMessages(prev => {
-                            const m = prev.find(pm => pm.id === messageId);
-                            if (!m) return prev;
-
-                            // Replace the specific image URL in content
-                            // We use the oldUrl to find and replace.
-                            const newContent = m.content.replace(oldUrl, statusData.imagePath);
-
-                            // Update DB
-                            fetch(`/api/messages/${messageId}`, {
-                                method: 'PATCH',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ content: newContent })
-                            }).catch(e => Logger.error('Failed to save regenerated image', e));
-
-                            return prev.map(pm => pm.id === messageId ? { ...pm, content: newContent } : pm);
-                        });
-                        processingImages.current.delete(messageId);
-                    } else if (statusData.status === 'failed') {
-                        clearInterval(poll);
-                        processingImages.current.delete(messageId);
-                        alert('Image generation failed.');
-                    }
-                } catch (e) {
-                    clearInterval(poll);
-                    processingImages.current.delete(messageId);
-                }
-            }, 3000);
-
+            const imagePath = await makeImage(prompt, faceReferenceFor(prompt));
+            replaceInMessage(messageId, oldUrl, imagePath);
         } catch (e) {
+            if (isAbort(e)) return;
             Logger.error('Regeneration error', e);
+            alert(`Image generation failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+        } finally {
             processingImages.current.delete(messageId);
         }
     };
@@ -1398,6 +1426,16 @@ export default function ChatPage() {
                 const parts = node.split(tagRegex);
                 return parts.map((part, i) => {
                     if (part.match(/^\[GENERATE_IMAGE:/)) {
+                        const failure = msg?.id ? failedImages[msg.id] : undefined;
+                        if (failure && msg?.id) {
+                            const id = msg.id;
+                            return (
+                                <div key={`gen-${i}`} className="my-2 p-3 bg-gray-800 rounded border border-red-500/40 flex items-center gap-3 isolate">
+                                    <span className="text-sm text-red-300 flex-1">The picture could not be made: {failure}</span>
+                                    <button onClick={() => retryImage(id)} className="text-sm px-3 py-1 rounded bg-gray-700 hover:bg-gray-600 text-white">Retry</button>
+                                </div>
+                            );
+                        }
                         return (
                             <div key={`gen-${i}`} className="my-2 p-3 bg-gray-800 rounded border border-purple-500/30 flex items-center space-x-3 isolate">
                                 <div className="animate-spin h-4 w-4 border-2 border-purple-500 border-t-transparent rounded-full"></div>
@@ -1493,7 +1531,7 @@ export default function ChatPage() {
                             <h2 className="text-xl font-bold">Chat Sessions</h2>
                             <button onClick={() => setShowSessions(false)} className="text-gray-400 hover:text-white">Close</button>
                         </div>
-                        <button onClick={createNewSession} className="w-full bg-blue-600 hover:bg-blue-500 text-white py-2 rounded-lg mb-4">New Chat</button>
+                        <button onClick={() => createNewSession()} className="w-full bg-blue-600 hover:bg-blue-500 text-white py-2 rounded-lg mb-4">New Chat</button>
                         <div className="space-y-2">
                             {sessions.map(session => (
                                 <div key={session.id} className="flex items-center space-x-2">
@@ -2439,12 +2477,19 @@ export default function ChatPage() {
                     onSilenceSecondsChange={seconds => updateSettings({ callSilenceSeconds: seconds })}
                     onUserMessage={message => setMessages(prev => [...prev, message])}
                     onAssistantMessage={message => setMessages(prev => [...prev, message])}
-                    onClose={() => setInCall(false)}
+                    onTurnFailed={() => { if (currentSessionId) void reloadMessages(currentSessionId); }}
+                    onClose={() => { setInCall(false); if (currentSessionId) void reloadMessages(currentSessionId); }}
                 />
             )}
 
             {/* Input Area */}
             <div className="p-3 bg-gray-800 border-t border-gray-700 relative">
+                {replyNotice && (
+                    <div role="status" className="mb-2 px-3 py-2 rounded bg-yellow-900/40 border border-yellow-700/50 text-sm text-yellow-100 flex items-start gap-3">
+                        <span className="flex-1">{replyNotice}</span>
+                        <button onClick={() => { stopResync(); setReplyNotice(''); }} className="text-yellow-200 hover:text-white" aria-label="Dismiss">✕</button>
+                    </div>
+                )}
                 <div className="flex items-end gap-2 bg-gray-900 rounded-2xl p-2 border border-gray-700 focus-within:border-blue-500 transition-colors relative">
                     <button
                         onClick={handleImpersonate}

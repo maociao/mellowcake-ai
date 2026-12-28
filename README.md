@@ -197,6 +197,7 @@ For call mode, also fetch the Whisper speech-to-text model (about 480 MB, once):
    npm run dev
    ```
    Access the app at `http://localhost:3000`.
+   The app listens on this machine only. To reach it from other devices on your network, start it with `HOST=0.0.0.0 npm start` (it then relies on its own login alone).
 
 2. **Start the Hindsight Memory Service**:
    Open a new terminal:

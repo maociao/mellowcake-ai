@@ -4,6 +4,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { CONFIG } from '@/config';
 import { Logger } from '@/lib/logger';
+import { fetchWithTimeout, LIMITS } from '@/lib/timeout';
 
 /** Small helpers for sending work to a ComfyUI server and collecting the result. */
 
@@ -23,16 +24,16 @@ export async function uploadImage(baseUrl: string, imagePath: string, filename: 
     const formData = new FormData();
     formData.append('image', new Blob([fs.readFileSync(imagePath)], { type: 'image/png' }), filename);
     formData.append('overwrite', 'true');
-    const res = await fetch(`${baseUrl}/upload/image`, { method: 'POST', body: formData });
+    const res = await fetchWithTimeout(`${baseUrl}/upload/image`, { method: 'POST', body: formData }, LIMITS.transfer);
     if (!res.ok) throw new Error(`Failed to upload image: ${res.statusText}`);
 }
 
 export async function queuePrompt(baseUrl: string, workflow: any): Promise<string> {
-    const res = await fetch(`${baseUrl}/prompt`, {
+    const res = await fetchWithTimeout(`${baseUrl}/prompt`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: workflow }),
-    });
+    }, LIMITS.quick * 2);
     if (!res.ok) {
         const detail = await res.text().catch(() => '');
         throw new Error(`ComfyUI refused the job: ${res.statusText} ${detail.slice(0, 400)}`);
@@ -46,13 +47,21 @@ export type JobState =
     | { state: 'failed'; error: string }
     | { state: 'done'; outputs: Record<string, any> };
 
+/** ComfyUI job ids are UUIDs. Anything else from a request is not put into a URL. */
+export const isJobId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(value);
+
 export async function jobState(baseUrl: string, promptId: string): Promise<JobState> {
-    const history = await (await fetch(`${baseUrl}/history/${promptId}`)).json();
-    const entry = history[promptId];
+    if (!isJobId(promptId)) return { state: 'unknown' };
+    const finished = async () => (await (await fetchWithTimeout(`${baseUrl}/history/${encodeURIComponent(promptId)}`)).json())[promptId];
+    let entry = await finished();
     if (!entry) {
-        const queue = await (await fetch(`${baseUrl}/queue`)).json();
+        const queue = await (await fetchWithTimeout(`${baseUrl}/queue`)).json();
         const queued = [...(queue.queue_running || []), ...(queue.queue_pending || [])].some((x: any) => x[1] === promptId);
-        return { state: queued ? 'processing' : 'unknown' };
+        if (queued) return { state: 'processing' };
+        // A job that finished between the two questions is in neither answer: ask once more
+        // before calling it lost.
+        entry = await finished();
+        if (!entry) return { state: 'unknown' };
     }
     if (entry.status?.status_str === 'error') {
         const last = (entry.status.messages || []).find((m: any) => m[0] === 'execution_error');
@@ -69,7 +78,7 @@ export async function downloadOutput(
     savedName: string,
 ): Promise<string> {
     const query = new URLSearchParams({ filename: file.filename, subfolder: file.subfolder || '', type: file.type || 'output' });
-    const res = await fetch(`${baseUrl}/view?${query}`);
+    const res = await fetchWithTimeout(`${baseUrl}/view?${query}`, {}, LIMITS.transfer);
     if (!res.ok) throw new Error('Failed to download the result from ComfyUI');
     const target = path.join(process.cwd(), 'public', dir);
     fs.mkdirSync(target, { recursive: true });
@@ -84,7 +93,7 @@ export async function downloadOutput(
  */
 export async function adaptVideoWorkflow(workflow: any): Promise<void> {
     const info = async (node: string) => {
-        const res = await fetch(`${CONFIG.COMFY_VIDEO_URL}/object_info/${encodeURIComponent(node)}`);
+        const res = await fetchWithTimeout(`${CONFIG.COMFY_VIDEO_URL}/object_info/${encodeURIComponent(node)}`);
         return res.ok ? (await res.json())[node] : undefined;
     };
     try {

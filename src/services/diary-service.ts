@@ -21,10 +21,14 @@ export const diaryService = {
         return await db.select().from(diaryEntries).where(where).orderBy(desc(diaryEntries.entryDate)).limit(limit);
     },
 
-    /** Most recent entries for the prompt, returned oldest first. */
-    async recentForContext(characterId: number, personaId: number | null | undefined, limit: number = 3) {
+    /**
+     * Most recent entries for the prompt, returned oldest first. The diary is the character's
+     * own record, so it is the same whoever the character is talking to; each entry names the
+     * person it was about. (Entries still record their persona, for reference.)
+     */
+    async recentForContext(characterId: number, limit: number = 3) {
         if (!CONFIG.DIARY) return [];
-        const rows = await this.list(characterId, personaId || 0, limit);
+        const rows = await this.list(characterId, null, limit);
         return rows.reverse();
     },
 

@@ -1,5 +1,5 @@
 import { db } from '@/lib/db';
-import { personas } from '@/lib/db/schema';
+import { personas, chatSessions, relationshipProfiles } from '@/lib/db/schema';
 import { eq } from 'drizzle-orm';
 import fs from 'fs';
 import path from 'path';
@@ -22,8 +22,17 @@ export const personaService = {
         return await db.update(personas).set(data).where(eq(personas.id, id)).returning();
     },
 
+    /**
+     * Chats that used the persona stay and fall back to the plain "User". The notes characters
+     * kept about this persona go with it: nothing could read them again. Diary entries stay;
+     * they belong to the character.
+     */
     async delete(id: number) {
-        return await db.delete(personas).where(eq(personas.id, id));
+        return db.transaction(tx => {
+            tx.update(chatSessions).set({ personaId: null }).where(eq(chatSessions.personaId, id)).run();
+            tx.delete(relationshipProfiles).where(eq(relationshipProfiles.personaId, id)).run();
+            return tx.delete(personas).where(eq(personas.id, id)).run();
+        });
     },
 
     async importFromPath(filePath: string, name?: string, description?: string) {

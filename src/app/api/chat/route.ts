@@ -39,6 +39,12 @@ export async function POST(request: NextRequest) {
         const activePersonaId = personaId || session.personaId;
         const persona = activePersonaId ? (await personaService.getById(activePersonaId)) || null : null;
         const userName = persona?.name || 'User';
+        // The diary and the relationship notes are filed under the chat's persona, so a persona
+        // picked on the page has to be recorded on the chat as well.
+        if (persona && persona.id !== session.personaId) {
+            await chatService.updateSession(sessionId, { personaId: persona.id });
+            session.personaId = persona.id;
+        }
 
         const userMsg = passTurn ? null : (await chatService.addMessage(sessionId, 'user', content, undefined, userName, callMode))[0];
         const history = await chatService.getMessages(sessionId);

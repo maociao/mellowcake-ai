@@ -5,6 +5,7 @@ import { Logger } from '@/lib/logger';
 import { stripImageCommands } from '@/lib/text-utils';
 import { HindsightClient } from '@vectorize-io/hindsight-client';
 import { CONFIG } from '@/config';
+import { fetchWithTimeout, withTimeout, LIMITS } from '@/lib/timeout';
 
 const hindsightUrl = process.env.HINDSIGHT_API_URL || 'http://localhost:8888';
 const client = new HindsightClient({ baseUrl: hindsightUrl });
@@ -48,7 +49,7 @@ export const memoryService = {
         const bankId = `character_${characterId}`;
         try {
             // Use fetch to call the list endpoint directly as we know it works
-            const response = await fetch(`${hindsightUrl}/v1/default/banks/${bankId}/memories/list?limit=${limit}&offset=${offset}`);
+            const response = await fetchWithTimeout(`${hindsightUrl}/v1/default/banks/${bankId}/memories/list?limit=${limit}&offset=${offset}`, {}, LIMITS.quick * 2);
             if (!response.ok) {
                 if (response.status === 404) return { memories: [], total: 0 }; // Bank might not exist yet
                 throw new Error(`Failed to list memories: ${response.statusText}`);
@@ -107,7 +108,7 @@ export const memoryService = {
 
         try {
             Logger.debug(`[Memory Service] Recalling from bank ${bankId} with query: "${query}"`);
-            const results = await client.recall(bankId, query) as any;
+            const results = await withTimeout(client.recall(bankId, query), LIMITS.recall, 'Memory recall') as any;
 
             // Transform Hindsight results to match Application's memory structure
             // Hindsight result structure presumed: { text: string, score: number, metadata: any }
@@ -160,10 +161,10 @@ export const memoryService = {
         if (!trimmedQuery) return { memories: [], total: 0 };
 
         try {
-            const results = await client.recall(bankId, trimmedQuery, {
+            const results = await withTimeout(client.recall(bankId, trimmedQuery, {
                 budget: CONFIG.MEMORY_RECALL_BUDGET,
                 maxTokens: 2048,
-            }) as any;
+            }), LIMITS.recall, 'Memory recall') as any;
 
             const items: any[] = Array.isArray(results) ? results : (results?.results || results?.memories || []);
             const scored = items
@@ -282,7 +283,7 @@ export const memoryService = {
         const bankId = `character_${characterId}`;
         try {
             Logger.info(`[Memory Service] Reflecting on bank ${bankId}...`);
-            return await client.reflect(bankId, query);
+            return await withTimeout(client.reflect(bankId, query), LIMITS.model, 'Memory reflection');
         } catch (error) {
             Logger.error('[Memory Service] Reflection failed:', error);
             return null;
@@ -294,7 +295,7 @@ export const memoryService = {
         try {
             Logger.info(`[Memory Service] Deleting document ${documentId} from bank ${bankId}`);
             // Use fetch to delete
-            const response = await fetch(`${hindsightUrl}/v1/default/banks/${bankId}/documents/${documentId}`, {
+            const response = await fetchWithTimeout(`${hindsightUrl}/v1/default/banks/${bankId}/documents/${documentId}`, {
                 method: 'DELETE'
             });
             if (!response.ok) {
@@ -311,7 +312,7 @@ export const memoryService = {
         const bankId = `character_${characterId}`;
         try {
             Logger.info(`[Memory Service] Deleting memory bank ${bankId}...`);
-            const response = await fetch(`${hindsightUrl}/v1/default/banks/${bankId}`, {
+            const response = await fetchWithTimeout(`${hindsightUrl}/v1/default/banks/${bankId}`, {
                 method: 'DELETE'
             });
             if (!response.ok && response.status !== 404) {
@@ -345,7 +346,7 @@ export const memoryService = {
 
         try {
             while (hasMore) {
-                const response = await fetch(`${hindsightUrl}/v1/default/banks/${bankId}/documents?limit=${limit}&offset=${offset}`);
+                const response = await fetchWithTimeout(`${hindsightUrl}/v1/default/banks/${bankId}/documents?limit=${limit}&offset=${offset}`, {}, LIMITS.quick * 2);
                 if (!response.ok) {
                     if (response.status === 404) break; // Bank doesn't exist
                     throw new Error(`Failed to list documents: ${response.statusText}`);
@@ -356,7 +357,7 @@ export const memoryService = {
                 // Fetch details for each to get content
                 for (const doc of items) {
                     try {
-                        const detailRes = await fetch(`${hindsightUrl}/v1/default/banks/${bankId}/documents/${doc.id}`);
+                        const detailRes = await fetchWithTimeout(`${hindsightUrl}/v1/default/banks/${bankId}/documents/${doc.id}`, {}, LIMITS.quick * 2);
                         if (detailRes.ok) {
                             const detail = await detailRes.json();
                             allDocs.push({

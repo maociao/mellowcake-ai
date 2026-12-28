@@ -28,6 +28,7 @@ function ensureSchema() {
     addColumn('chat_sessions', 'summarized_up_to_message_id', 'integer');
     addColumn('chat_sessions', 'last_retained_message_id', 'integer');
     addColumn('chat_sessions', 'last_diary_message_id', 'integer');
+    addColumn('chat_sessions', 'last_profiled_message_id', 'integer');
     addColumn('chat_messages', 'via_call', 'integer DEFAULT 0');
     addColumn('character_videos', 'kind', "text DEFAULT 'cover' NOT NULL");
     addColumn('character_videos', 'look_id', 'integer');

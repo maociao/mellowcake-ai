@@ -38,6 +38,9 @@ export const CONFIG = {
     COMFY_IMAGE_MODEL: process.env.COMFY_IMAGE_MODEL || 'realcartoonRealistic_v17.safetensors',
     // How strongly the avatar steers the face in chat pictures (0 switches it off, about 1 is the useful maximum).
     COMFY_FACE_WEIGHT: Number(process.env.COMFY_FACE_WEIGHT ?? 0.75),
+    // Generated recordings and pictures that no message or character uses are deleted once they
+    // are this many days old. 0 keeps everything.
+    CLEANUP_AFTER_DAYS: Number(process.env.CLEANUP_AFTER_DAYS ?? 7),
     COMFY_VIDEO_UNET_HIGH: process.env.COMFY_VIDEO_UNET_HIGH || 'Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf',
     COMFY_VIDEO_UNET_LOW: process.env.COMFY_VIDEO_UNET_LOW || 'Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf',
     COMFY_VIDEO_VAE: process.env.COMFY_VIDEO_VAE || 'wan_2.1_vae.safetensors',

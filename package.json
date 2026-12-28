@@ -6,7 +6,7 @@
     "dev": "next dev --webpack",
     "prebuild": "node -e \"require('fs').rmSync((process.env.NEXT_DIST_DIR||'.next')+'/cache/webpack',{recursive:true,force:true})\"",
     "build": "next build --webpack",
-    "start": "next start",
+    "start": "next start -H ${HOST:-127.0.0.1}",
     "lint": "eslint src tests",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -22,6 +22,8 @@ interface CallModeProps {
     onSilenceSecondsChange: (seconds: number) => void;
     onUserMessage: (message: any) => void;
     onAssistantMessage: (message: any) => void;
+    /** A turn failed part-way; the server may still have saved some of it. */
+    onTurnFailed?: () => void;
     onClose: () => void;
 }
 
@@ -396,6 +398,7 @@ export default function CallMode(props: CallModeProps) {
             Logger.error('[Call] Turn failed', e);
             await playing.catch(() => undefined);
             setError('That reply failed. Listening again.');
+            p.onTurnFailed?.();
         }
         if (aliveRef.current && !abort.signal.aborted) beginListening();
     };
@@ -537,7 +540,11 @@ export default function CallMode(props: CallModeProps) {
             if (heartbeat) clearInterval(heartbeat);
             abortRef.current?.abort();
             try { sourceRef.current?.stop(); } catch { /* already stopped */ }
+            // Leaving with the browser's back button skips the hang-up button, so everything the
+            // call opened is closed here as well.
+            try { if (recorderRef.current?.state !== 'inactive') recorderRef.current?.stop(); } catch { /* already stopped */ }
             streamRef.current?.getTracks().forEach(track => track.stop());
+            if (ctxRef.current?.state !== 'closed') ctxRef.current?.close().catch(() => undefined);
             navigator.mediaDevices?.removeEventListener?.('devicechange', onDevices);
             sinkAudioRef.current?.pause();
             wakeLockRef.current?.release?.().catch(() => undefined);

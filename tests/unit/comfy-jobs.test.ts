@@ -114,6 +114,15 @@ describe('queuePrompt and jobState', () => {
         expect(await jobState('http://comfy', 'p1')).toEqual({ state: 'unknown' });
     });
 
+    it('finds a job that finished between the two questions', async () => {
+        let asked = 0;
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+            if (!String(url).includes('/history/')) return json({ queue_running: [], queue_pending: [] });
+            return json(asked++ === 0 ? {} : { p1: { outputs: { '9': {} } } });
+        }));
+        expect(await jobState('http://comfy', 'p1')).toEqual({ state: 'done', outputs: { '9': {} } });
+    });
+
     it('reports a failed job with the server\'s message', async () => {
         vi.stubGlobal('fetch', server({ p1: { status: { status_str: 'error', messages: [['execution_error', { exception_message: 'out of memory' }]] } } }));
         expect(await jobState('http://comfy', 'p1')).toEqual({ state: 'failed', error: 'out of memory' });

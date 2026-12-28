@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
+import { fetchWithTimeout, LIMITS } from '@/lib/timeout';
 
 /** Call mode: turns a recorded utterance into text using the Whisper endpoint of the TTS service. */
 export async function POST(request: NextRequest) {
@@ -13,7 +14,7 @@ export async function POST(request: NextRequest) {
 
         const formData = new FormData();
         formData.append('audio', audio, 'utterance');
-        const response = await fetch(`${CONFIG.STT_URL}/transcribe`, { method: 'POST', body: formData });
+        const response = await fetchWithTimeout(`${CONFIG.STT_URL}/transcribe`, { method: 'POST', body: formData }, LIMITS.speech);
         if (!response.ok) {
             const errorText = await response.text();
             Logger.error('[STT API] Service error:', errorText);

@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { characterService } from '@/services/character-service';
-import path from 'path';
-import fs from 'fs';
-import { safeFileName } from '@/lib/safe-path';
+import { adoptAvatar } from '@/lib/avatar-files';
 import { Logger } from '@/lib/logger';
 import { memoryService } from '@/services/memory-service';
+
+type BankDetails = { name: string; personality: string; description: string } | null | undefined;
+
+/** Setting up the memory bank runs the helper model, so only do it when what it is built from changed. */
+function bankDetailsChanged(before: BankDetails, after: BankDetails) {
+    return !before || !after
+        || before.name !== after.name
+        || before.personality !== after.personality
+        || before.description !== after.description;
+}
 
 export async function GET(
     request: NextRequest,
@@ -34,37 +42,19 @@ export async function PUT(
 
         const body = await request.json();
 
-        // Handle Avatar Move (Temp -> Final)
-        if (body.avatarPath && (body.avatarPath.startsWith('/api/avatars/avatar_') || body.avatarPath.startsWith('/api/avatars/upload_'))) {
-            const filename = safeFileName(body.avatarPath.replace('/api/avatars/', ''));
-            if (!filename) return new NextResponse('Invalid avatar path', { status: 400 });
-            const tempPath = path.join(process.cwd(), 'public', 'temp', filename);
-
-            if (fs.existsSync(tempPath)) {
-                const charDir = path.join(process.cwd(), 'public', 'characters');
-                if (!fs.existsSync(charDir)) fs.mkdirSync(charDir, { recursive: true });
-
-                const safeName = (body.name || 'character').replace(/[^a-z0-9]/gi, '_').toLowerCase();
-                const ext = path.extname(filename);
-                const finalFilename = `${safeName}_${Date.now()}${ext}`;
-                const finalPath = path.join(charDir, finalFilename);
-
-                try {
-                    fs.copyFileSync(tempPath, finalPath);
-                    fs.unlinkSync(tempPath);
-                    body.avatarPath = `/api/avatars/${finalFilename}`;
-                } catch (err) {
-                    Logger.error('[Character API] Failed to move avatar file:', err);
-                }
-            }
+        if ('avatarPath' in body) {
+            // The name may not be part of a partial update.
+            const name = body.name ?? (await characterService.getById(id))?.name;
+            body.avatarPath = adoptAvatar(body.avatarPath, name);
+            if (body.avatarPath === null) return new NextResponse('Invalid avatar path', { status: 400 });
         }
 
-        // ... inside PUT
+        const before = await characterService.getById(id);
         const updated = await characterService.update(id, body);
 
         // Sync Memory Bank
         try {
-            if (updated.personality && updated.description) {
+            if (updated.personality && updated.description && bankDetailsChanged(before, updated)) {
                 Logger.info(`[Character API] Syncing memory bank for updated character ${updated.name}...`);
                 await memoryService.ensureMemoryBank({
                     id: updated.id,
@@ -95,7 +85,8 @@ export async function DELETE(
         const { searchParams } = new URL(request.url);
         const deleteLorebook = searchParams.get('deleteLorebook') === 'true';
 
-        await characterService.delete(id, deleteLorebook);
+        const found = await characterService.delete(id, deleteLorebook);
+        if (!found) return new NextResponse('Character not found', { status: 404 });
         return new NextResponse(null, { status: 204 });
     } catch (error) {
         Logger.error('Error deleting character:', error);
@@ -113,36 +104,19 @@ export async function PATCH(
 
         const body = await request.json();
 
-        // Handle Avatar Move (Temp -> Final)
-        if (body.avatarPath && (body.avatarPath.startsWith('/api/avatars/avatar_') || body.avatarPath.startsWith('/api/avatars/upload_'))) {
-            const filename = safeFileName(body.avatarPath.replace('/api/avatars/', ''));
-            if (!filename) return new NextResponse('Invalid avatar path', { status: 400 });
-            const tempPath = path.join(process.cwd(), 'public', 'temp', filename);
-
-            if (fs.existsSync(tempPath)) {
-                const charDir = path.join(process.cwd(), 'public', 'characters');
-                if (!fs.existsSync(charDir)) fs.mkdirSync(charDir, { recursive: true });
-
-                const safeName = (body.name || 'character').replace(/[^a-z0-9]/gi, '_').toLowerCase();
-                const ext = path.extname(filename);
-                const finalFilename = `${safeName}_${Date.now()}${ext}`;
-                const finalPath = path.join(charDir, finalFilename);
-
-                try {
-                    fs.copyFileSync(tempPath, finalPath);
-                    fs.unlinkSync(tempPath);
-                    body.avatarPath = `/api/avatars/${finalFilename}`;
-                } catch (err) {
-                    Logger.error('[Character API] Failed to move avatar file:', err);
-                }
-            }
+        if ('avatarPath' in body) {
+            // The name may not be part of a partial update.
+            const name = body.name ?? (await characterService.getById(id))?.name;
+            body.avatarPath = adoptAvatar(body.avatarPath, name);
+            if (body.avatarPath === null) return new NextResponse('Invalid avatar path', { status: 400 });
         }
 
+        const before = await characterService.getById(id);
         const updatedCharacter = await characterService.update(id, body);
 
         // Sync Memory Bank
         try {
-            if (updatedCharacter.personality && updatedCharacter.description) {
+            if (updatedCharacter.personality && updatedCharacter.description && bankDetailsChanged(before, updatedCharacter)) {
                 Logger.info(`[Character API] Syncing memory bank for patched character ${updatedCharacter.name}...`);
                 await memoryService.ensureMemoryBank({
                     id: updatedCharacter.id,
