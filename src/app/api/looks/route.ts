@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { CONFIG } from '@/config';
 import { db } from '@/lib/db';
-import { characterLooks, characters } from '@/lib/db/schema';
+import { characterLooks, characterVideos, characters } from '@/lib/db/schema';
 import { loadWorkflow, publicFile, queuePrompt, uploadImage } from '@/lib/comfy-jobs';
 import { lookPrompt } from '@/lib/idle-prompts';
 import { Logger } from '@/lib/logger';
@@ -18,12 +18,29 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(looks);
 }
 
-/** Queues a full-body picture of the character, made from the avatar on the image ComfyUI. */
+/**
+ * Queues a full-body picture of the character, made from the avatar on the image ComfyUI.
+ * With `lookId` the picture of that look is made again from the text sent, which may have been
+ * edited, and replaces the old one. That is only allowed while the look has no idle loops: loops
+ * start and end on the picture.
+ */
 export async function POST(req: NextRequest) {
     try {
-        const { characterId, outfit = '', scene = '', pose = '' } = await req.json();
+        const body = await req.json();
+        const { characterId, lookId } = body;
+        const { outfit = '', scene = '', pose = '' } = body;
         const character = characterId && await db.query.characters.findFirst({ where: eq(characters.id, characterId) });
         if (!character?.avatarPath) return NextResponse.json({ error: 'Character or avatar not found' }, { status: 404 });
+
+        if (lookId !== undefined) {
+            const look = await db.query.characterLooks.findFirst({
+                where: and(eq(characterLooks.id, Number(lookId)), eq(characterLooks.characterId, character.id)),
+            });
+            if (!look) return NextResponse.json({ error: 'Look not found' }, { status: 404 });
+            if (await db.query.characterVideos.findFirst({ where: eq(characterVideos.lookId, look.id) })) {
+                return NextResponse.json({ error: 'This look has idle loops. Delete them before making the picture again.' }, { status: 409 });
+            }
+        }
 
         const avatar = publicFile(character.avatarPath);
         if (!fs.existsSync(avatar)) return NextResponse.json({ error: `Avatar file not found at ${avatar}` }, { status: 404 });
@@ -42,7 +59,7 @@ export async function POST(req: NextRequest) {
 
         Logger.comfy('look-gen', workflow);
         const promptId = await queuePrompt(CONFIG.COMFY_URL, workflow);
-        return NextResponse.json({ status: 'queued', promptId });
+        return NextResponse.json({ status: 'queued', promptId, outfit: String(outfit), scene: String(scene), pose: String(pose) });
     } catch (error: any) {
         Logger.error('Look generation error:', error);
         return NextResponse.json({ error: error.message }, { status: 500 });

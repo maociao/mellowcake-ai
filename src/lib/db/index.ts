@@ -61,6 +61,10 @@ function ensureSchema() {
             created_at text DEFAULT CURRENT_TIMESTAMP
         );
     `);
+    addColumn('character_looks', 'outfit', 'text');
+    addColumn('character_looks', 'scene', 'text');
+    addColumn('character_looks', 'pose', 'text');
+
 
     // Full-text index over the raw transcript (verbatim recall of old conversations).
     if (!hasTable('chat_messages_fts')) {

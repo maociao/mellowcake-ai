@@ -152,6 +152,10 @@ export const characterLooks = sqliteTable('character_looks', {
     name: text('name').default('').notNull(),
     filePath: text('file_path').notNull(),
     promptId: text('prompt_id'),
+    // What was typed when the look was made, so the picture can be regenerated. Null on looks made before this was kept.
+    outfit: text('outfit'),
+    scene: text('scene'),
+    pose: text('pose'),
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 });
 
