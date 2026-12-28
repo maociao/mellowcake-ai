@@ -198,6 +198,7 @@ export const llmService = {
         const decoder = new TextDecoder();
         let buffer = '';
         let finished = false;
+        try {
         while (true) {
             let piece: Awaited<ReturnType<typeof reader.read>>;
             try {
@@ -228,6 +229,10 @@ export const llmService = {
                     stats.completionTokens = data.eval_count;
                 }
             }
+        }
+        } finally {
+            // A consumer that stops early (a search tag was found) ends the generation here.
+            if (!finished) void reader.cancel().catch(() => { });
         }
         // Ollama ends every reply with a "done" line. Without it the model process died or the
         // connection dropped, and what arrived is a fragment, not a reply to save.

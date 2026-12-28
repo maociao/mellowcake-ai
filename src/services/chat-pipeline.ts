@@ -7,13 +7,15 @@ import { profileService } from './profile-service';
 import { rawSqlite } from '@/lib/db';
 import { diaryService } from './diary-service';
 import { excerptService } from './excerpt-service';
-import { contextManager, formatTimeAgo, parseDbDate, cleanMessageContent, type BuildContextResult } from '@/lib/context-manager';
+import { contextManager, formatTimeAgo, parseDbDate, cleanMessageContent, estimateTokens, type BuildContextResult } from '@/lib/context-manager';
 import { trimResponse, sanitizeQuotes } from '@/lib/text-utils';
 import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
 import { chatSessions, characters, personas, chatMessages } from '@/lib/db/schema';
 import { sweepStorageDaily } from '@/lib/storage-cleanup';
+import { scanForSearch, stripSearchTags } from '@/lib/search-tag';
+import { research, searchResultsBlock, type SearchSource } from './web-search';
 
 type Session = typeof chatSessions.$inferSelect;
 type Character = typeof characters.$inferSelect;
@@ -38,6 +40,8 @@ export interface PrepareInput {
     model: string;
     /** Voice call: short spoken replies, no image generation. */
     callMode?: boolean;
+    /** Let the character search the internet for this reply. */
+    webSearch?: boolean;
     logger?: PerformanceLogger;
 }
 
@@ -48,6 +52,11 @@ export interface PreparedContext extends BuildContextResult {
     memoryCount: number;
     /** Only on a pass turn: the prompt to use if continuing the last message yields nothing. */
     passFallbackMessages: ChatMessage[] | null;
+    /** The search instruction is in the prompt, so a [SEARCH: ...] tag in the reply is acted on. */
+    webSearch: boolean;
+    userName: string;
+    selfName: string;
+    numPredict: number;
 }
 
 function clip(text: string, max: number) {
@@ -169,6 +178,8 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         numCtx,
         numPredict: input.numPredict,
         callMode: input.callMode,
+        // Not on a pass turn: there is no question to look anything up for.
+        webSearch: webSearchOn(input.webSearch) && mode === 'chat' && !passTurn,
     };
     const built = contextManager.buildChatMessages(buildInput);
     // Pass turn: keep a second prompt ready in case plain continuation produces nothing.
@@ -188,7 +199,13 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         logger.logMetric('context_usage_pct', (built.estimatedTokens / numCtx) * 100);
     }
 
-    return { ...built, numCtx, linkedCharacter, memoryCount: memories.length, passFallbackMessages };
+    return {
+        ...built, numCtx, linkedCharacter, memoryCount: memories.length, passFallbackMessages,
+        webSearch: buildInput.webSearch === true,
+        userName: persona?.name || 'User',
+        selfName: character.name,
+        numPredict: input.numPredict,
+    };
 }
 
 async function computeLastSeenGap(session: Session, character: Character, persona: Persona | null, history: Message[]): Promise<string | null> {
@@ -253,11 +270,33 @@ export function removeEchoedSentences(reply: string, previous: string | undefine
 
 const PASS_MIN_CHARS = 24;
 
+/** Search is on when the server allows it and the request did not switch it off. */
+export function webSearchOn(requested: boolean | undefined): boolean {
+    return CONFIG.WEB_SEARCH && requested !== false;
+}
+
 /**
- * Streams the reply. On a pass turn it first lets the model continue its own last message; if
- * that yields next to nothing (the model considers the message finished), it tries again with
- * the prompt that makes the character react to the user's silence. Nothing is emitted for the
- * abandoned attempt. Returns the text and the prompt that produced it.
+ * Makes room for the search findings: drops the oldest messages of the conversation (never the
+ * instructions, never the last few turns) until the prompt fits the context window again.
+ */
+export function fitToWindow(messages: ChatMessage[], numCtx: number, numPredict: number): ChatMessage[] {
+    const size = (list: ChatMessage[]) => list.reduce((sum, m) => sum + estimateTokens(m.content) + 4, 0);
+    const limit = numCtx - numPredict - 64;
+    const out = [...messages];
+    while (size(out) > limit) {
+        const index = out.findIndex((m, i) => m.role !== 'system' && i < out.length - 4);
+        if (index === -1) break;
+        out.splice(index, 1);
+    }
+    return out;
+}
+
+export type StreamedReply = { raw: string; messages: ChatMessage[]; sources: SearchSource[] | null; searchQuery: string | null };
+
+/**
+ * Streams the reply to the client. When the model answers with a [SEARCH: ...] tag instead,
+ * the search is run and the model is asked again with the findings; the client is told with a
+ * "search" event (and a "reset" event if some text had already been shown).
  */
 export async function streamReply(
     model: string,
@@ -265,9 +304,52 @@ export async function streamReply(
     params: Record<string, any>,
     stats: GenerationStats,
     emit: (event: Record<string, unknown>) => void,
-): Promise<{ raw: string; messages: ChatMessage[] }> {
+): Promise<StreamedReply> {
     const fallback = built.passFallbackMessages;
     let raw = '';
+
+    if (built.webSearch && !fallback) {
+        let shown = 0;
+        let query: string | null = null;
+        for await (const delta of llmService.chatStream(model, built.messages, params, stats)) {
+            raw += delta;
+            const scan = scanForSearch(raw);
+            if (scan.visible.length > shown) {
+                emit({ type: 'token', text: scan.visible.slice(shown) });
+                shown = scan.visible.length;
+            }
+            if (scan.query) {
+                query = scan.query;
+                break; // stops the generation; the rest would be thrown away anyway
+            }
+        }
+        if (!query) return { raw, messages: built.messages, sources: null, searchQuery: null };
+
+        if (shown > 0) emit({ type: 'reset' });
+        emit({ type: 'search', query });
+        Logger.info(`[Chat Pipeline] ${built.selfName} searches the web for "${query}"`);
+        const found = await research(query);
+
+        // The findings ride on the last message, the one being answered.
+        const messages = built.messages.map(m => ({ ...m }));
+        const last = messages[messages.length - 1];
+        last.content = `${last.content}\n\n${searchResultsBlock(found, built.userName, built.selfName)}`;
+        const fitted = fitToWindow(messages, built.numCtx, built.numPredict);
+
+        raw = '';
+        shown = 0;
+        for await (const delta of llmService.chatStream(model, fitted, params, stats)) {
+            raw += delta;
+            // One search per reply: a second tag is hidden and dropped.
+            const visible = stripSearchTags(scanForSearch(raw).visible);
+            if (visible.length > shown) {
+                emit({ type: 'token', text: visible.slice(shown) });
+                shown = visible.length;
+            }
+        }
+        return { raw: stripSearchTags(raw), messages: fitted, sources: found.sources.length > 0 ? found.sources : null, searchQuery: query };
+    }
+
     let released = !fallback;
     for await (const delta of llmService.chatStream(model, built.messages, params, stats)) {
         raw += delta;
@@ -277,7 +359,7 @@ export async function streamReply(
             emit({ type: 'token', text: raw });
         }
     }
-    if (released || !fallback) return { raw, messages: built.messages };
+    if (released || !fallback) return { raw, messages: built.messages, sources: null, searchQuery: null };
 
     Logger.info('[Chat Pipeline] Pass turn: nothing to continue, prompting for a reaction instead');
     raw = '';
@@ -285,12 +367,12 @@ export async function streamReply(
         raw += delta;
         emit({ type: 'token', text: delta });
     }
-    return { raw, messages: fallback };
+    return { raw, messages: fallback, sources: null, searchQuery: null };
 }
 
 /** Cleans up raw model output the same way for streamed and non-streamed replies. */
 export function finalizeResponse(raw: string, speakerName: string, trimLength?: number): string {
-    let text = (raw || '').trim();
+    let text = stripSearchTags(raw || '');
     const prefix = `${speakerName}:`;
     if (text.startsWith(prefix)) text = text.substring(prefix.length).trim();
     text = trimResponse(text, trimLength || 800);

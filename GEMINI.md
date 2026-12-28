@@ -7,6 +7,7 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
 - **Voice**: F5-TTS for high-quality speech synthesis (configured for AMD ROCm, adaptable for others).
 - **Visuals**: ComfyUI for generating character images and videos dynamically.
 - **World Building**: A Lorebook system for context-aware injections.
+- **Web search** (optional): Brave Search API and/or a local SearXNG container, so characters can look things up.
 
 ## Technology Stack
 - **Framework**: Next.js 16 (App Router)
@@ -28,7 +29,7 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
 - `src/services`: Client-side service layers for API interaction.
 - `hindsight_service/`: Hindsight memory engine (FastAPI).
 - `drizzle/`: Database migration files.
-- `scripts/`: Utilities (`migrate-memories.ts`, `manage-memories.ts`, `sync-banks.ts`).
+- `scripts/`: Utilities (`migrate-memories.ts`, `manage-memories.ts`, `sync-banks.ts`, `backup.sh`, `cleanup_orphans.js`, `setup-searxng.sh`).
 - `tts_service/`: Python-based F5-TTS server.
 
 ## Development Rules
@@ -64,13 +65,22 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
 - **Messages are never deleted to save context.** `chat_sessions.context_start_message_id` marks where the verbatim window starts; messages before it are folded into the rolling `summary` (`summarized_up_to_message_id`).
 - **Layers**:
   - Relationship profile (`relationship_profiles`, `profile-service.ts`): always in context, rewritten by the utility model every 3 user turns, user-editable.
-  - Diary (`diary_entries`, `diary-service.ts`): one entry per finished conversation sitting (quiet for 3h), last 3 in context.
+  - Diary (`diary_entries`, `diary-service.ts`): one entry per finished conversation sitting (quiet for 3h), last 3 in context. Entries belong to the character, not to a persona; the relationship profile is per character and persona.
   - Hindsight (`memory-service.ts`): `retainTranscript` sends each slice of conversation exactly once (`last_retained_message_id`); `recallForContext` injects only the top few results.
   - Past excerpts (`excerpt-service.ts`): SQLite FTS5 over `chat_messages`.
-- **Streaming**: chat endpoints return NDJSON (`token` / `done` / `error` events); pass `stream: false` for a plain JSON response. Client helper: `src/lib/stream-client.ts`.
+- **Streaming**: chat endpoints return NDJSON (`user` / `token` / `done` / `error` events, plus `reset` and `search` when a web search runs); pass `stream: false` for a plain JSON response. Client helper: `src/lib/stream-client.ts`.
 - **Schema changes**: edit `src/lib/db/schema.ts` AND add an idempotent step to `ensureSchema()` in `src/lib/db/index.ts` (additive only).
 - **Reprocessing**: `scripts/manage-memories.ts reprocess` regenerates Hindsight memories from stored chat sessions using original timestamps.
 - **Backups**: `scripts/backup.sh` includes a `pg_dump` of the Hindsight database (`hindsight.pgdump`).
+- **Media files and cleanup**: two things delete unreferenced files, and both decide by looking in the database: `src/lib/storage-cleanup.ts` (in the app, after `CLEANUP_AFTER_DAYS`) and `scripts/cleanup_orphans.js` (nightly, after one hour). **A new feature that stores files must name them in a table both of these read**, or the files disappear overnight. Look pictures (`character_looks.file_path`) were lost this way once.
+
+### 7. Web Search
+- Off unless `WEB_SEARCH=true`. The system prompt then tells the model to write `[SEARCH: query]` instead of a reply (`webSearchInstruction` in `context-manager.ts`).
+- `streamReply` in `chat-pipeline.ts` watches the stream for the tag (`src/lib/search-tag.ts`), stops the generation, runs `research()` (`src/services/web-search.ts`), appends the findings to the last message of that one prompt and generates again. One search per reply.
+- Providers: Brave (`BRAVE_API_KEY`) first, the local SearXNG (`SEARCH_URL`) as fallback.
+- **All fetching of outside pages goes through `fetchPublicPage` in `src/lib/safe-fetch.ts`** (https only, public addresses only, checked at connect time and on redirects). Never fetch a URL that came from a search result or a model with plain `fetch`.
+- Text from the web is untrusted: it is passed through `defuseTags` so it cannot trigger `[SEARCH:` or `[GENERATE_IMAGE:`, and is labelled as reference material in the prompt.
+- Findings are never saved to the history. Sources are stored in `chat_messages.sources`, a JSON array with one item per swipe.
 
 
 ### 3. Coding Standards
@@ -90,7 +100,9 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
   - **Ollama**: External service.
   - **Hindsight**: Memory Service (port 8888).
   - **F5-TTS**: External Python service (port 8000).
-  - **ComfyUI**: External service (port 8188).
+  - **ComfyUI**: External service (port 8188). A second instance for video only can be set with `COMFY_VIDEO_URL`.
+  - **SearXNG**: Optional Docker container (port 8890), with the Brave Search API in front of it when a key is set.
+  - The app and all local services listen on 127.0.0.1 only; outside access is through the Cloudflare tunnel.
   - Code interacting with these services must handle timeouts and connection failures gracefully.
 
 ### 5. File & Directory naming

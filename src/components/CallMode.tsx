@@ -17,6 +17,8 @@ interface CallModeProps {
     /** Sampling options for the chat request (temperature and so on). */
     options: Record<string, unknown>;
     trimLength?: number;
+    /** Let the character look things up on the internet. */
+    webSearch?: boolean;
     /** Seconds of silence after speech before the utterance is sent. */
     silenceSeconds: number;
     onSilenceSecondsChange: (seconds: number) => void;
@@ -362,6 +364,7 @@ export default function CallMode(props: CallModeProps) {
                     lorebooks: p.lorebooks,
                     options: p.options,
                     trimLength: p.trimLength,
+                    webSearch: p.webSearch,
                 }),
                 signal: abort.signal,
             });
@@ -369,6 +372,12 @@ export default function CallMode(props: CallModeProps) {
             const done = await readEventStream(response, event => {
                 if (event.type === 'user') {
                     p.onUserMessage(event.message);
+                } else if (event.type === 'reset') {
+                    // The character is looking something up: start over with the real answer.
+                    streamed = '';
+                    consumed = 0;
+                } else if (event.type === 'search') {
+                    setReply(`Looking up “${event.query}”…`);
                 } else if (event.type === 'token') {
                     streamed += event.text;
                     const speakable = speakableText(streamed, false);
