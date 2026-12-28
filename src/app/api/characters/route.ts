@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { characterService } from '@/services/character-service';
 import { lorebookService } from '@/services/lorebook-service';
-import path from 'path';
-import fs from 'fs';
-import { safeFileName } from '@/lib/safe-path';
+import { adoptAvatar } from '@/lib/avatar-files';
 import { Logger } from '@/lib/logger';
 import { memoryService } from '@/services/memory-service';
 
@@ -21,60 +19,8 @@ export async function POST(request: NextRequest) {
     try {
         const body = await request.json();
 
-        // Handle Avatar Move (Temp -> Final)
-        // Check if avatarPath matches our temp pattern: /api/avatars/avatar_... or /api/avatars/upload_...
-        // AND verify the file is actually in the temp directory
-        // Check if avatarPath matches our temp/generated pattern
-        if (body.avatarPath && (
-            body.avatarPath.startsWith('/api/avatars/avatar_') ||
-            body.avatarPath.startsWith('/api/avatars/upload_') ||
-            body.avatarPath.startsWith('/api/avatars/img_')
-        )) {
-            const filename = safeFileName(body.avatarPath.replace('/api/avatars/', ''));
-            if (!filename) return new NextResponse('Invalid avatar path', { status: 400 });
-            let tempPath = path.join(process.cwd(), 'public', 'temp', filename);
-            let found = fs.existsSync(tempPath);
-
-            // If not in temp, check imagen-cache (for generated images)
-            if (!found) {
-                tempPath = path.join(process.cwd(), 'public', 'imagen-cache', filename);
-                found = fs.existsSync(tempPath);
-            }
-
-            if (found) {
-                // Ensure characters dir exists
-                const charDir = path.join(process.cwd(), 'public', 'characters');
-                if (!fs.existsSync(charDir)) {
-                    fs.mkdirSync(charDir, { recursive: true });
-                }
-
-                // Create new filename based on character name
-                // Sanitize name for filename safety
-                const safeName = (body.name || 'character').replace(/[^a-z0-9]/gi, '_').toLowerCase();
-                const ext = path.extname(filename);
-                const finalFilename = `${safeName}_${Date.now()}${ext}`;
-                const finalPath = path.join(charDir, finalFilename);
-
-                // Move file
-                try {
-                    fs.copyFileSync(tempPath, finalPath);
-                    // Optional: Delete temp file?
-                    // User suggested: "Save the last generation... to the public/characters folder". 
-                    // Keeping temp file might be useful for history but likely clutters. Let's delete to be clean.
-                    fs.unlinkSync(tempPath);
-
-                    // Update body with new permanent path
-                    // The client expects /api/avatars/[filename] format which resolves to public/characters/[filename]
-                    // (Note: /api/characters/[filename] logic in api/avatars route handles serving from both temp and chars)
-                    body.avatarPath = `/api/avatars/${finalFilename}`;
-                    Logger.info(`[Character API] Moved avatar from ${filename} to ${finalFilename}`);
-                } catch (err) {
-                    Logger.error('[Character API] Failed to move avatar file:', err);
-                    // Decide: Fail request or continue with temp path?
-                    // Continue with temp path to avoid data loss, but log error.
-                }
-            }
-        }
+        body.avatarPath = adoptAvatar(body.avatarPath, body.name);
+        if (body.avatarPath === null) return new NextResponse('Invalid avatar path', { status: 400 });
 
         // Create Default Lorebook
         try {

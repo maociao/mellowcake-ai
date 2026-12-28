@@ -1,7 +1,47 @@
 import { db } from '@/lib/db';
-import { lorebooks, lorebookEntries } from '@/lib/db/schema';
-import { eq, desc } from 'drizzle-orm';
+import { lorebooks, lorebookEntries, characters, chatSessions } from '@/lib/db/schema';
+import { eq, desc, like } from 'drizzle-orm';
 import { Logger } from '@/lib/logger';
+
+/** Reads the JSON list of lorebook names stored on a character or a chat. */
+export function parseNames(stored: string | null | undefined): string[] {
+    if (!stored) return [];
+    try {
+        const names = JSON.parse(stored);
+        return Array.isArray(names) ? names.filter(n => typeof n === 'string') : [];
+    } catch {
+        return [];
+    }
+}
+
+export class LorebookNameTaken extends Error {
+    constructor(name: string) { super(`A lorebook named "${name}" already exists`); }
+}
+
+/**
+ * Characters and chats refer to lorebooks by name, so a name must belong to one book only and
+ * the references must follow a rename or a delete. `to` null removes the name.
+ */
+function rewriteReferences(from: string, to: string | null) {
+    const fix = (stored: string | null) => {
+        const names = parseNames(stored);
+        if (!names.includes(from)) return null;
+        const next = names.flatMap(n => (n === from ? (to ? [to] : []) : [n]));
+        return JSON.stringify([...new Set(next)]);
+    };
+    // The LIKE only narrows the rows down; fix() decides.
+    const pattern = `%${JSON.stringify(from).slice(1, -1).replace(/[%_]/g, '')}%`;
+    db.transaction(tx => {
+        for (const row of tx.select({ id: characters.id, lorebooks: characters.lorebooks }).from(characters).where(like(characters.lorebooks, pattern)).all()) {
+            const next = fix(row.lorebooks);
+            if (next !== null) tx.update(characters).set({ lorebooks: next }).where(eq(characters.id, row.id)).run();
+        }
+        for (const row of tx.select({ id: chatSessions.id, lorebooks: chatSessions.lorebooks }).from(chatSessions).where(like(chatSessions.lorebooks, pattern)).all()) {
+            const next = fix(row.lorebooks);
+            if (next !== null) tx.update(chatSessions).set({ lorebooks: next }).where(eq(chatSessions.id, row.id)).run();
+        }
+    });
+}
 
 export const lorebookService = {
     async getAll() {
@@ -20,20 +60,46 @@ export const lorebookService = {
         return await db.select().from(lorebooks).where(eq(lorebooks.name, name)).get();
     },
 
+    /** A name nobody uses yet: the one asked for, or that name with a number after it. */
+    async freeName(wanted: string) {
+        const base = wanted.trim() || 'Lorebook';
+        let name = base;
+        for (let n = 2; await this.getByName(name); n++) name = `${base} (${n})`;
+        return name;
+    },
+
+    /** The book may come back under a different name when the one asked for is taken. */
     async create(data: { name: string; description?: string }) {
-        const [newBook] = await db.insert(lorebooks).values(data).returning();
+        const name = await this.freeName(data.name ?? '');
+        const [newBook] = await db.insert(lorebooks).values({ name, description: data.description }).returning();
         return { ...newBook, entries: [] };
     },
 
     async update(id: number, data: { name?: string; description?: string }) {
+        const book = await db.select().from(lorebooks).where(eq(lorebooks.id, id)).get();
+        if (!book) return null;
+        const name = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : book.name;
+        if (name !== book.name) {
+            const holder = await this.getByName(name);
+            if (holder && holder.id !== id) throw new LorebookNameTaken(name);
+        }
         await db.update(lorebooks)
-            .set({ ...data, updatedAt: new Date().toISOString() })
+            .set({ name, ...(data.description !== undefined ? { description: data.description } : {}), updatedAt: new Date().toISOString() })
             .where(eq(lorebooks.id, id));
+        if (name !== book.name) rewriteReferences(book.name, name);
         return this.getById(id);
     },
 
     async delete(id: number) {
-        return await db.delete(lorebooks).where(eq(lorebooks.id, id));
+        const book = await db.select().from(lorebooks).where(eq(lorebooks.id, id)).get();
+        const result = await db.delete(lorebooks).where(eq(lorebooks.id, id));
+        if (book) await this.forgetName(book.name);
+        return result;
+    },
+
+    /** Drops a deleted book's name from every character and chat, so a later book of the same name is not attached by accident. */
+    async forgetName(name: string) {
+        if (!(await this.getByName(name))) rewriteReferences(name, null);
     },
 
     // Entry Management

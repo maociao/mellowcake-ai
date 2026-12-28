@@ -1,5 +1,6 @@
 import { CONFIG } from '@/config';
 import { Logger } from '@/lib/logger';
+import { fetchWithTimeout, withTimeout, LIMITS, TimeoutError } from '@/lib/timeout';
 
 export interface LLMParams {
     temperature?: number;
@@ -35,7 +36,7 @@ export async function getContextLimit(model: string): Promise<number> {
     if (cached) return cached;
     let limit = CONFIG.OLLAMA_NUM_CTX;
     try {
-        const response = await fetch(`${CONFIG.OLLAMA_URL}/api/show`, {
+        const response = await fetchWithTimeout(`${CONFIG.OLLAMA_URL}/api/show`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ model, name: model }),
@@ -56,7 +57,7 @@ export async function getContextLimit(model: string): Promise<number> {
 /** True when Ollama currently has this model in memory. */
 export async function isModelLoaded(model: string): Promise<boolean> {
     try {
-        const response = await fetch(`${CONFIG.OLLAMA_URL}/api/ps`);
+        const response = await fetchWithTimeout(`${CONFIG.OLLAMA_URL}/api/ps`);
         if (!response.ok) return false;
         const models: { name?: string; model?: string }[] = (await response.json())?.models || [];
         const bare = model.replace(/:latest$/, '');
@@ -75,11 +76,11 @@ export async function warmModel(model: string): Promise<void> {
         if (await isModelLoaded(model)) return;
         const num_ctx = await getContextLimit(model);
         const started = Date.now();
-        const response = await fetch(`${CONFIG.OLLAMA_URL}/api/generate`, {
+        const response = await fetchWithTimeout(`${CONFIG.OLLAMA_URL}/api/generate`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ model, prompt: '', keep_alive: CONFIG.OLLAMA_KEEP_ALIVE, options: loadOptions(num_ctx) }),
-        });
+        }, LIMITS.model);
         await response.text();
         if (response.ok) Logger.info(`[LLM] Reloaded ${model} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
         else Logger.warn(`[LLM] Could not reload ${model}: HTTP ${response.status}`);
@@ -114,23 +115,40 @@ export function buildOptions(params: LLMParams) {
     return options;
 }
 
+/**
+ * A reply that is not streamed has to arrive whole within the limit. A streamed one only has to
+ * start within it; after that chatStream watches for silence between pieces.
+ */
 async function post(path: string, body: Record<string, unknown>) {
-    const response = await fetch(`${CONFIG.OLLAMA_URL}${path}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ keep_alive: CONFIG.OLLAMA_KEEP_ALIVE, ...body }),
-    });
-    if (!response.ok) {
-        const detail = await response.text().catch(() => '');
-        throw new Error(`Ollama ${path} failed (${response.status}): ${detail.slice(0, 300)}`);
+    const control = new AbortController();
+    const timer = setTimeout(() => control.abort(), LIMITS.model);
+    const streaming = body.stream === true;
+    try {
+        const response = await fetch(`${CONFIG.OLLAMA_URL}${path}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ keep_alive: CONFIG.OLLAMA_KEEP_ALIVE, ...body }),
+            signal: control.signal,
+        });
+        if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            throw new Error(`Ollama ${path} failed (${response.status}): ${detail.slice(0, 300)}`);
+        }
+        if (streaming) return response;
+        // Read the body here, while the limit still applies.
+        return new Response(await response.arrayBuffer(), { status: response.status, headers: { 'Content-Type': 'application/json' } });
+    } catch (error) {
+        if (control.signal.aborted) throw new TimeoutError('Ollama', LIMITS.model);
+        throw error;
+    } finally {
+        clearTimeout(timer);
     }
-    return response;
 }
 
 export const llmService = {
     async getModelInfo(model: string) {
         try {
-            const response = await fetch(`${CONFIG.OLLAMA_URL}/api/show`, {
+            const response = await fetchWithTimeout(`${CONFIG.OLLAMA_URL}/api/show`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name: model }),
@@ -179,8 +197,16 @@ export const llmService = {
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
+        let finished = false;
         while (true) {
-            const { done, value } = await reader.read();
+            let piece: Awaited<ReturnType<typeof reader.read>>;
+            try {
+                piece = await withTimeout(reader.read(), LIMITS.streamGap, 'Ollama');
+            } catch (error) {
+                void reader.cancel().catch(() => { });
+                throw error;
+            }
+            const { done, value } = piece;
             if (done) break;
             buffer += decoder.decode(value, { stream: true });
             let newline: number;
@@ -197,11 +223,15 @@ export const llmService = {
                 if (data.error) throw new Error(`Ollama stream error: ${data.error}`);
                 if (data.message?.content) yield data.message.content as string;
                 if (data.done) {
+                    finished = true;
                     stats.promptTokens = data.prompt_eval_count;
                     stats.completionTokens = data.eval_count;
                 }
             }
         }
+        // Ollama ends every reply with a "done" line. Without it the model process died or the
+        // connection dropped, and what arrived is a fragment, not a reply to save.
+        if (!finished) throw new Error('Ollama stream ended before the reply was complete');
     },
 
     /** Single-prompt completion for utility tasks (the prompt is wrapped as a user turn by Ollama). */

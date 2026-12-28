@@ -13,6 +13,7 @@ import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
 import { chatSessions, characters, personas, chatMessages } from '@/lib/db/schema';
+import { sweepStorageDaily } from '@/lib/storage-cleanup';
 
 type Session = typeof chatSessions.$inferSelect;
 type Character = typeof characters.$inferSelect;
@@ -124,7 +125,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         recallPromise,
         lorePromise,
         mode === 'chat' ? profileService.getContent(character.id, persona?.id) : Promise.resolve(''),
-        mode === 'chat' ? diaryService.recentForContext(character.id, persona?.id) : Promise.resolve([]),
+        mode === 'chat' ? diaryService.recentForContext(character.id) : Promise.resolve([]),
         computeLastSeenGap(session, character, persona, history),
     ]);
     logger?.endTimer('memory_search');
@@ -394,6 +395,7 @@ async function updateWindowAndSummary(sessionId: number, built: BuildContextResu
                 size += m.content.length;
             }
             usedModel = true;
+            // Throws when the model gives nothing back: the mark then stays where it is.
             const updated = await chatService.updateRollingSummary(summary, chunk);
             covered = chunk[chunk.length - 1].id;
             if (updated) summary = updated;
@@ -425,18 +427,29 @@ async function runDeferredMaintenance(entry: PendingMaintenance) {
             retainedUpTo = all.length >= 3 ? all[all.length - 3].id : 0;
             await chatService.updateSessionMarkers(sessionId, { lastRetainedMessageId: retainedUpTo });
         }
-        const slice = all.filter(m => m.id > (retainedUpTo as number) && !(m.id === lastId && m.role === 'assistant'));
-        const userTurns = slice.filter(m => m.role === 'user').length;
-        if (userTurns >= RETAIN_EVERY_USER_TURNS) {
+        // Long-term memory and the relationship notes each keep their own mark, so one of them
+        // failing neither repeats nor skips the other's work. A slice that keeps failing is
+        // given up on once it is long, so it cannot grow without bound.
+        const since = (mark: number) => all.filter(m => m.id > mark && !(m.id === lastId && m.role === 'assistant'));
+        const due = (slice: typeof all) => slice.filter(m => m.role === 'user').length >= RETAIN_EVERY_USER_TURNS;
+
+        const slice = since(retainedUpTo);
+        if (due(slice)) {
             Logger.debug(`[Chat Pipeline] Retaining ${slice.length} messages for ${character.name}`);
             const ok = await memoryService.retainTranscript(character.id, sessionId, slice, userName, character.name);
-            if (persona?.characterId && persona.characterId !== character.id) {
+            if (ok && persona?.characterId && persona.characterId !== character.id) {
                 await memoryService.retainTranscript(persona.characterId, sessionId, slice, userName, character.name);
             }
-            await profileService.updateFromTranscript(character.id, persona?.id, character.name, userName, slice);
-            // If Hindsight was unreachable keep the slice for a retry, but never let it grow without bound.
             if (ok || slice.length > 40) {
                 await chatService.updateSessionMarkers(sessionId, { lastRetainedMessageId: slice[slice.length - 1].id });
+            }
+        }
+
+        const notesSlice = since(session.lastProfiledMessageId ?? retainedUpTo);
+        if (due(notesSlice)) {
+            const ok = await profileService.updateFromTranscript(character.id, persona?.id, character.name, userName, notesSlice);
+            if (ok || notesSlice.length > 40) {
+                await chatService.updateSessionMarkers(sessionId, { lastProfiledMessageId: notesSlice[notesSlice.length - 1].id });
             }
         }
 
@@ -452,6 +465,7 @@ async function runDeferredMaintenance(entry: PendingMaintenance) {
         Logger.error('[Chat Pipeline] Background maintenance failed:', err);
     } finally {
         maintenanceState.running.delete(sessionId);
+        sweepStorageDaily();
         rewarmChatModel();
     }
 }

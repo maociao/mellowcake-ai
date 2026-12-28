@@ -6,6 +6,7 @@ import path from 'path';
 import fs from 'fs';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
+import { fetchWithTimeout, LIMITS } from '@/lib/timeout';
 
 /**
  * F5-TTS occasionally produces audio made of invalid numbers, which is saved as one constant
@@ -158,10 +159,10 @@ export async function POST(request: NextRequest) {
         formData.append('reference_audio', fileBlob, path.basename(voicePath));
 
         // Call Python service
-        const response = await fetch(`${CONFIG.TTS_URL}/generate`, {
+        const response = await fetchWithTimeout(`${CONFIG.TTS_URL}/generate`, {
             method: 'POST',
             body: formData,
-        });
+        }, LIMITS.speech);
 
         if (!response.ok) {
             const errorText = await response.text();

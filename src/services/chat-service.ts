@@ -1,5 +1,5 @@
 import { db } from '@/lib/db';
-import { chatSessions, chatMessages, characters, personas } from '@/lib/db/schema';
+import { chatSessions, chatMessages, characters, personas, diaryEntries } from '@/lib/db/schema';
 import { llmService } from './llm-service';
 import { characterService } from './character-service';
 import { eq, desc, asc, gte, and, sql } from 'drizzle-orm';
@@ -258,7 +258,8 @@ Task: Write an engaging opening message to start this conversation. Be true to y
         return await db.select()
             .from(chatMessages)
             .where(eq(chatMessages.sessionId, sessionId))
-            .orderBy(asc(chatMessages.createdAt)); // Oldest first
+            // Oldest first. The time has one-second precision, so the id settles ties.
+            .orderBy(asc(chatMessages.createdAt), asc(chatMessages.id));
     },
 
     async deleteSession(id: number) {
@@ -267,35 +268,46 @@ Task: Write an engaging opening message to start this conversation. Be true to y
 
 
 
+    /**
+     * Deletes a message and everything after it in its chat, and takes back what was derived
+     * from the erased part: the turn count, the running summary and the bookkeeping marks.
+     * Facts already sent to long-term memory cannot be taken back.
+     */
     async deleteMessageFrom(messageId: number) {
-        // 1. Get the message to find its session and creation time/id
         const targetMsg = await db.select().from(chatMessages).where(eq(chatMessages.id, messageId)).get();
         if (!targetMsg) return false;
+        const sessionId = targetMsg.sessionId;
+        const doomed = and(eq(chatMessages.sessionId, sessionId), gte(chatMessages.id, messageId));
 
-        // 2. Count how many USER messages are being deleted (for rewind logic)
-        const messagesToDelete = await db.select().from(chatMessages)
-            .where(and(
-                eq(chatMessages.sessionId, targetMsg.sessionId),
-                gte(chatMessages.id, messageId)
-            ));
+        db.transaction(tx => {
+            const session = tx.select().from(chatSessions).where(eq(chatSessions.id, sessionId)).get();
+            const userMessagesDeleted = tx.select({ id: chatMessages.id }).from(chatMessages)
+                .where(and(doomed, eq(chatMessages.role, 'user'))).all().length;
+            tx.delete(chatMessages).where(doomed).run();
+            if (!session) return;
 
-        const userMessagesDeleted = messagesToDelete.filter(m => m.role === 'user').length;
+            const lastLeft = tx.select({ id: chatMessages.id }).from(chatMessages)
+                .where(eq(chatMessages.sessionId, sessionId)).orderBy(desc(chatMessages.id)).limit(1).get()?.id ?? null;
+            const reaches = (mark: number | null) => mark != null && mark >= messageId;
+            const changes: Partial<typeof chatSessions.$inferInsert> = {
+                userTurnCount: Math.max(0, (session.userTurnCount || 0) - userMessagesDeleted),
+            };
+            // A summary cannot be partly undone. Drop it; the next reply rebuilds it from the
+            // messages that are left.
+            if (reaches(session.summarizedUpToMessageId)) {
+                changes.summary = null;
+                changes.summarizedUpToMessageId = null;
+            }
+            if (reaches(session.contextStartMessageId)) changes.contextStartMessageId = null;
+            if (reaches(session.lastRetainedMessageId)) changes.lastRetainedMessageId = lastLeft;
+            if (reaches(session.lastProfiledMessageId)) changes.lastProfiledMessageId = lastLeft;
+            if (reaches(session.lastDiaryMessageId)) changes.lastDiaryMessageId = lastLeft;
+            tx.update(chatSessions).set(changes).where(eq(chatSessions.id, sessionId)).run();
+            // Diary entries written wholly about the erased part.
+            tx.delete(diaryEntries).where(and(eq(diaryEntries.sessionId, sessionId), gte(diaryEntries.fromMessageId, messageId))).run();
 
-        // 3. Delete this message and all subsequent messages in the same session
-        await db.delete(chatMessages)
-            .where(and(
-                eq(chatMessages.sessionId, targetMsg.sessionId),
-                gte(chatMessages.id, messageId)
-            ));
-
-        // 4. Decrement userTurnCount if user messages were deleted
-        if (userMessagesDeleted > 0) {
-            await db.update(chatSessions)
-                .set({ userTurnCount: sql`MAX(0, ${chatSessions.userTurnCount} - ${userMessagesDeleted})` })
-                .where(eq(chatSessions.id, targetMsg.sessionId));
-
-            Logger.info(`[Chat Service] Rewound ${userMessagesDeleted} user turns. Adjusted turn count.`);
-        }
+            if (userMessagesDeleted > 0) Logger.info(`[Chat Service] Rewound ${userMessagesDeleted} user turns in chat ${sessionId}.`);
+        });
 
         return true;
     },
@@ -344,11 +356,14 @@ ${text}
 
 SUMMARY:`;
 
-        const summary = await llmService.chat(CONFIG.OLLAMA_UTILITY_MODEL, [{ role: 'user', content: prompt }], { temperature: 0.3, num_predict: 420 });
-        return summary?.trim() || null;
+        const summary = (await llmService.chat(CONFIG.OLLAMA_UTILITY_MODEL, [{ role: 'user', content: prompt }], { temperature: 0.3, num_predict: 420 }))?.trim();
+        // Null means "nothing to add". An empty answer is a failure: the caller must not
+        // mark these messages as summarised.
+        if (!summary) throw new Error('The model returned an empty summary');
+        return summary;
     },
 
-    async updateSessionMarkers(sessionId: number, markers: { contextStartMessageId?: number; summarizedUpToMessageId?: number; lastRetainedMessageId?: number; summary?: string }) {
+    async updateSessionMarkers(sessionId: number, markers: { contextStartMessageId?: number; summarizedUpToMessageId?: number; lastRetainedMessageId?: number; lastProfiledMessageId?: number; summary?: string }) {
         return await db.update(chatSessions).set(markers).where(eq(chatSessions.id, sessionId));
     },
 
@@ -393,7 +408,7 @@ SUMMARY:`;
             }
 
             // --- 1. Assistant Reflection ---
-            await this.performReflection(character, userName, session.lorebooks || undefined);
+            const lorebook = await this.performReflection(character, userName, session.lorebooks || undefined);
 
             // --- 2. Linked Character (Impersonated) Reflection ---
             if (linkedCharacter) {
@@ -403,7 +418,9 @@ SUMMARY:`;
                 await this.performReflection(linkedCharacter, character.name, undefined);
             }
 
-            return { success: true };
+            // Only a reflection that was actually written down counts.
+            if (!lorebook) return { success: false, error: 'Nothing was saved. The character needs a lorebook, and the memory service has to return a reflection.' };
+            return { success: true, lorebook };
 
         } catch (err: any) {
             Logger.error(`[Chat Service] Failed to generate/save reflection:`, err);
@@ -412,9 +429,10 @@ SUMMARY:`;
     },
 
     /**
-     * Private helper to execute the reflection logic for a single entity
+     * Private helper to execute the reflection logic for a single entity.
+     * Returns the name of the lorebook the reflection was saved to, or null when nothing was saved.
      */
-    async performReflection(subjectCharacter: any, counterpartyName: string, overrideLorebooks?: string) {
+    async performReflection(subjectCharacter: any, counterpartyName: string, overrideLorebooks?: string): Promise<string | null> {
         try {
             // Determine lorebooks
             let lorebooks: string[] = [];
@@ -434,7 +452,7 @@ SUMMARY:`;
 
             if (!lorebooks || lorebooks.length === 0) {
                 Logger.info(`[Chat Service] No lorebooks linked to ${subjectCharacter.name}. Skipping reflection.`);
-                return;
+                return null;
             }
 
             Logger.info(`[Chat Service] Generating reflection for ${subjectCharacter.name} (Counterparty: ${counterpartyName})...`);
@@ -493,6 +511,7 @@ SUMMARY:`;
                         isAlwaysIncluded: false // Let it be dynamic
                     });
                     Logger.info(`[Chat Service] Saved reflection to Lorebook "${targetBookName}" for ${subjectCharacter.name}`);
+                    return targetBookName;
                 } else {
                     Logger.warn(`[Chat Service] Could not find Lorebook "${targetBookName}" to save reflection.`);
                 }
@@ -502,5 +521,6 @@ SUMMARY:`;
         } catch (err) {
             Logger.error(`[Chat Service] Error reflecting for ${subjectCharacter.name}:`, err);
         }
+        return null;
     }
 };

@@ -1,5 +1,6 @@
 import { CONFIG } from '@/config';
 import { Logger } from '@/lib/logger';
+import { fetchWithTimeout } from '@/lib/timeout';
 
 /**
  * ComfyUI keeps the last checkpoint in VRAM indefinitely (about 2-3 GB for an SD model, far more
@@ -10,9 +11,9 @@ import { Logger } from '@/lib/logger';
 export async function releaseComfyMemory(baseUrl: string = CONFIG.COMFY_URL): Promise<void> {
     if (!CONFIG.COMFY_FREE_AFTER_GENERATION) return;
     try {
-        const queue = await (await fetch(`${baseUrl}/queue`)).json();
+        const queue = await (await fetchWithTimeout(`${baseUrl}/queue`)).json();
         if (queue.queue_running?.length || queue.queue_pending?.length) return;
-        await fetch(`${baseUrl}/free`, {
+        await fetchWithTimeout(`${baseUrl}/free`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ unload_models: true, free_memory: true }),

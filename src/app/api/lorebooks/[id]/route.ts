@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { lorebookService } from '@/services/lorebook-service';
+import { lorebookService, LorebookNameTaken } from '@/services/lorebook-service';
 import { Logger } from '@/lib/logger';
 
 export async function GET(
@@ -30,8 +30,10 @@ export async function PUT(
 
         const body = await request.json();
         const updatedLorebook = await lorebookService.update(id, body);
+        if (!updatedLorebook) return new NextResponse('Lorebook not found', { status: 404 });
         return NextResponse.json(updatedLorebook);
     } catch (error) {
+        if (error instanceof LorebookNameTaken) return new NextResponse(error.message, { status: 409 });
         Logger.error('Error updating lorebook:', error);
         return new NextResponse('Internal Server Error', { status: 500 });
     }

@@ -34,7 +34,8 @@ export function RelationshipPanel({ characterId, personaId }: Props) {
             setError(null);
             const [profileRes, diaryRes] = await Promise.all([
                 fetch(`/api/profile?characterId=${characterId}&personaId=${persona}`),
-                fetch(`/api/diary?characterId=${characterId}&personaId=${persona}`),
+                // The diary belongs to the character: every entry, whoever it was written about.
+                fetch(`/api/diary?characterId=${characterId}`),
             ]);
             if (profileRes.ok) {
                 const data = await profileRes.json();

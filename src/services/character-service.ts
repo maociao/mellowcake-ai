@@ -1,9 +1,9 @@
 import { fileInside, insidePublic } from '@/lib/safe-path';
 import { db } from '@/lib/db';
-import { characters, chatSessions, chatMessages, memories, characterVideos, personas, lorebooks } from '@/lib/db/schema';
-import { lorebookService } from './lorebook-service';
+import { characters, chatSessions, chatMessages, memories, characterVideos, characterLooks, relationshipProfiles, diaryEntries, personas, lorebooks } from '@/lib/db/schema';
+import { lorebookService, parseNames } from './lorebook-service';
 import { memoryService } from './memory-service';
-import { eq, sql } from 'drizzle-orm';
+import { eq, ne, inArray, sql } from 'drizzle-orm';
 import fs from 'fs';
 import path from 'path';
 import { Logger } from '@/lib/logger';
@@ -126,9 +126,14 @@ export const characterService = {
         return (await db.update(characters).set(updateData).where(eq(characters.id, id)).returning())[0];
     },
 
+    /**
+     * Removes a character and everything that belongs to it. The database part is one
+     * transaction, so a failure leaves the character whole instead of emptied. Files and the
+     * memory bank are only touched once the database change has gone through.
+     */
     async delete(id: number, deleteLinkedLorebooks: boolean = false) {
-        // 1. Get file paths to delete
         const char = await this.getById(id);
+        if (!char) return false;
         const videos = await db.query.characterVideos.findMany({
             where: (videos, { eq }) => eq(videos.characterId, id)
         });
@@ -136,54 +141,41 @@ export const characterService = {
             where: (looks, { eq }) => eq(looks.characterId, id)
         });
 
-        // 2. Cascade Delete in DB
-
-        // Handle Lorebook Deletion if requested
-        if (deleteLinkedLorebooks && char?.lorebooks) {
-            try {
-                const lorenames = JSON.parse(char.lorebooks) as string[];
-                if (Array.isArray(lorenames) && lorenames.length > 0) {
-                    const booksToDelete = await db.query.lorebooks.findMany({
-                        where: (lorebooks, { inArray }) => inArray(lorebooks.name, lorenames)
-                    });
-
-                    for (const book of booksToDelete) {
-                        await lorebookService.delete(book.id);
-                    }
-                }
-            } catch (e) {
-                Logger.error('Failed to parse or delete linked lorebooks', e);
-            }
+        // Lorebooks go with the character only when no other character uses them.
+        let doomedBooks: string[] = [];
+        if (deleteLinkedLorebooks) {
+            const others = (await db.select({ lorebooks: characters.lorebooks }).from(characters).where(ne(characters.id, id)))
+                .flatMap(row => parseNames(row.lorebooks));
+            doomedBooks = parseNames(char.lorebooks).filter(name => !others.includes(name));
         }
 
-        // Let's manually delete to be sure about cleanup
-        // Actually, let's just delete related tables first.
+        db.transaction(tx => {
+            if (doomedBooks.length > 0) tx.delete(lorebooks).where(inArray(lorebooks.name, doomedBooks)).run();
+            tx.delete(characterVideos).where(eq(characterVideos.characterId, id)).run();
+            tx.delete(characterLooks).where(eq(characterLooks.characterId, id)).run();
+            tx.delete(relationshipProfiles).where(eq(relationshipProfiles.characterId, id)).run();
+            tx.delete(diaryEntries).where(eq(diaryEntries.characterId, id)).run();
+            tx.delete(memories).where(eq(memories.characterId, id)).run();
+            // Messages go with their session.
+            tx.delete(chatSessions).where(eq(chatSessions.characterId, id)).run();
+            // A persona that shared this character's memories stays, as an ordinary persona:
+            // it may be in use in chats with other characters.
+            tx.update(personas).set({ characterId: null }).where(eq(personas.characterId, id)).run();
+            tx.delete(characters).where(eq(characters.id, id)).run();
+        });
+        for (const name of doomedBooks) await lorebookService.forgetName(name);
 
-        // Delete Videos (DB)
-        await db.delete(characterVideos).where(eq(characterVideos.characterId, id));
-
-        // Delete Memories (Legacy SQL + Hindsight)
         try {
-            await db.delete(memories).where(eq(memories.characterId, id));
             await memoryService.deleteMemoryBank(id);
         } catch (e) {
-            Logger.warn('Failed to cleanup memories completely', e);
+            Logger.warn('Failed to delete the memory bank', e);
         }
-
-        // Delete Sessions (will cascade delete messages)
-        await db.delete(chatSessions).where(eq(chatSessions.characterId, id));
-
-        // Delete Personas linked to this character
-        await db.delete(personas).where(eq(personas.characterId, id));
-
-        // Finally remove character
-        await db.delete(characters).where(eq(characters.id, id));
 
         // 3. Delete Files
         // /api/avatars/<file> is how pictures in public/characters are addressed.
-        const avatarFilePath = char?.avatarPath?.startsWith('/api/avatars/')
+        const avatarFilePath = char.avatarPath?.startsWith('/api/avatars/')
             ? fileInside(path.join(process.cwd(), 'public', 'characters'), char.avatarPath.replace('/api/avatars/', ''))
-            : insidePublic(char?.avatarPath);
+            : insidePublic(char.avatarPath);
         if (avatarFilePath) {
             if (fs.existsSync(avatarFilePath)) {
                 try { fs.unlinkSync(avatarFilePath); } catch (e) { Logger.error('Failed to delete avatar', e); }

@@ -64,6 +64,7 @@ export const chatSessions = sqliteTable('chat_sessions', {
     contextStartMessageId: integer('context_start_message_id'), // First message id still sent verbatim to the LLM
     summarizedUpToMessageId: integer('summarized_up_to_message_id'), // `summary` covers messages up to this id
     lastRetainedMessageId: integer('last_retained_message_id'), // Last message id sent to Hindsight
+    lastProfiledMessageId: integer('last_profiled_message_id'), // Last message id folded into the relationship notes
     lastDiaryMessageId: integer('last_diary_message_id'), // Last message id covered by a diary entry
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
     updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),

@@ -7,14 +7,15 @@ import { db } from '@/lib/db';
 import { characters } from '@/lib/db/schema';
 import { publicFile } from '@/lib/comfy-jobs';
 import { Logger } from '@/lib/logger';
+import { fetchWithTimeout, LIMITS } from '@/lib/timeout';
 
 // Helper to queue prompt
 async function queuePrompt(workflow: any) {
-    const res = await fetch(`${CONFIG.COMFY_URL}/prompt`, {
+    const res = await fetchWithTimeout(`${CONFIG.COMFY_URL}/prompt`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: workflow }),
-    });
+    }, LIMITS.quick * 2);
 
     if (!res.ok) {
         throw new Error(`Failed to queue prompt: ${res.statusText}`);
@@ -32,10 +33,10 @@ async function uploadImageToComfy(localFilePath: string): Promise<string> {
     formData.append('image', blob, filename);
     formData.append('overwrite', 'true');
 
-    const res = await fetch(`${CONFIG.COMFY_URL}/upload/image`, {
+    const res = await fetchWithTimeout(`${CONFIG.COMFY_URL}/upload/image`, {
         method: 'POST',
         body: formData
-    });
+    }, LIMITS.transfer);
 
     if (!res.ok) {
         throw new Error(`Failed to upload image to ComfyUI: ${res.statusText}`);
