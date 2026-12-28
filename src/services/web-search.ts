@@ -26,8 +26,16 @@ type Found = { hits: SearchHit[]; answers: string[] };
  * Tags are removed, then any angle bracket left over (an unfinished or nested tag), so no markup
  * survives. The result goes into a prompt and is shown as plain text, never as HTML.
  */
-const plain = (text: unknown, max: number) =>
-    clean(decodeEntities(String(text ?? '').replace(/<[^>]*>/g, '').replace(/[<>]/g, '')), max);
+function plain(text: unknown, max: number): string {
+    let out = String(text ?? '');
+    let before: string;
+    // Repeated until nothing changes: removing one tag can join the pieces of another.
+    do {
+        before = out;
+        out = out.replace(/<[^>]*>/g, '');
+    } while (out !== before);
+    return clean(decodeEntities(out.replace(/[<>]/g, '')), max);
+}
 
 /** Collects results into hits: https only, public hosts only, no address twice. */
 function collect(results: { url?: unknown; title?: unknown; snippet?: unknown }[]): SearchHit[] {
