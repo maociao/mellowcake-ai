@@ -52,6 +52,14 @@ describe('search providers', () => {
         expect(new URL(calls[0].url).searchParams.get('q')).toBe('what is a thing');
     });
 
+    it('leaves no markup in titles and snippets, also from broken or nested tags', async () => {
+        services({ body: { web: { results: [{ url: 'https://a.example/', title: '<scr<script>ipt>alert(1)</script> Title', description: 'Text <b>bold</b> <unfinished' }] } } }, { body: searxngBody });
+        const [hit] = (await searchWeb('q')).hits;
+        expect(hit.title + hit.snippet).not.toMatch(/[<>]/);
+        expect(hit.title).toContain('Title');
+        expect(hit.snippet).toContain('Text bold');
+    });
+
     it('falls back to SearXNG when Brave refuses, fails or finds nothing', async () => {
         for (const brave of [{ status: 429, body: {} }, { status: 401, body: {} }, new Error('network down'), { body: { web: { results: [] } } }] as Answer[]) {
             const calls = services(brave, { body: searxngBody });

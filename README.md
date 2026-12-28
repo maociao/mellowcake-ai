@@ -16,7 +16,7 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 - **Character Chat**: Interactive chat with AI characters using **Ollama** as the backend.
 - **Persistent Memory**: A layered memory system so characters stay consistent over months:
   - **Relationship profile** – always-in-context notes about you and the relationship, updated automatically and editable in the character's Memories tab.
-  - **Diary** – the character writes a short entry about each conversation; recent entries are part of every prompt. Entries are written by an hourly check once a conversation of at least six messages has been quiet for three hours, so they do not appear right away.
+  - **Diary** – the character writes a short entry about each conversation; recent entries are part of every prompt, whichever persona you chat as. Entries are written by an hourly check once a conversation of at least six messages has been quiet for three hours, so they do not appear right away.
   - **Fact recall** – **Hindsight**, a graph-based memory engine, supplies the few most relevant memories each turn.
   - **Verbatim recall** – full-text search quotes matching moments from old chats. Messages are never deleted; older ones are folded into a rolling summary.
   - **Time awareness** – the character knows today's date and how long it has been since you last talked.
@@ -29,7 +29,10 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 - **Web Search** (optional, off by default): A character can look things up on the internet, either because you asked or because it needs a fact it does not have (news, weather, prices, schedules...). It searches through the **Brave Search API** or a private **SearXNG** instance on your machine, reads the top pages, and answers in its own voice with the sources listed under the reply. Works in chat and in calls.
 - **Call Mode**: A hands-free voice call with a character. The phone button in the message box opens it; you talk, and after a few seconds of silence what you said is transcribed and answered aloud, sentence by sentence. Speech recognition (**Whisper**) runs on the server's CPU, so it takes no GPU memory. During a call there are no pictures, replies are short and spoken, and memory capture waits until you hang up. The call is saved in the chat, marked with a small phone label; brief actions the character writes are kept in the history but not read aloud. Needs microphone access, which browsers only allow over https (or on localhost).
 - **Text-to-Speech (TTS)**: High-quality, emotive speech generation using **F5-TTS**, optimized for AMD GPUs via **ROCm**.
-- **Video Generation**: Create and manage character videos using **ComfyUI** workflows directly from the interface.
+- **Video Generation**: Create and manage character videos using **ComfyUI** workflows directly from the interface. Video can run on a second ComfyUI on another PC (`COMFY_VIDEO_URL`), so it does not compete with the chat model for the GPU.
+- **Looks and Idle Loops**: A look is a full-body picture of a character in an outfit, scene and pose you describe, made from the avatar. From a look you generate short idle loops that play behind the chat and during calls; several loops play one after another with a soft fade. Looks can be regenerated or tweaked until a loop has been made from them, and loops can be extended.
+- **Face Consistency**: Chat pictures use the character's avatar as a face reference (`COMFY_FACE_WEIGHT`), so the character looks like itself from picture to picture.
+- **Self-Cleaning Storage**: Recordings and pictures that no message or character uses any more are removed after `CLEANUP_AFTER_DAYS` (default 7).
 - **Progressive Web App (PWA)**: Installable on mobile and desktop devices with secure, persistent authentication.
 - **Responsive Design**: Modern, "wow-factor" UI built with **Next.js 16**, **React 19**, and **Tailwind CSS v4**.
 
@@ -74,6 +77,8 @@ For the best experience (and to match the intended design), we recommend using t
   - *Why?* Consistent semi-realistic style in about 3GB of VRAM, so it can run next to the chat model. The workflows in `comfy_workflows/` need the **ComfyUI-Impact-Pack** and **ComfyUI-Inspire-Pack** custom nodes for the face detail pass.
 - **Video Generation**: [Wan 2.2 Image2Video](https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF)
   - *Why?* Capable of animating static character images into convincing loops.
+- **Looks** (full-body pictures for idle loops): Qwen-Image-Edit 2511 as GGUF, set with `COMFY_LOOK_UNET`, `COMFY_LOOK_CLIP` and `COMFY_LOOK_VAE`; needs the **ComfyUI-GGUF** custom nodes.
+- **Face reference for chat pictures**: the **IPAdapter Plus** custom nodes with the SD 1.5 "plus face" model.
 
 ## Installation
 
@@ -127,8 +132,9 @@ BASIC_AUTH_PASS="password"                  # Admin password
 OLLAMA_URL=http://127.0.0.1:11434
 OLLAMA_CHAT_MODEL="fluffy/l3-8b-stheno-v3.2"
 # OLLAMA_UTILITY_MODEL="llama3.1:8b"  # Optional: model for summaries, profile and diary (defaults to the chat model)
-OLLAMA_NUM_CTX=12288                  # Context window requested from Ollama; capped at the model's own limit (8192 for Llama 3 finetunes)
+OLLAMA_NUM_CTX=12288                  # Context window requested from Ollama; capped at the model's own limit. Use 8192 for a 24B model on a 20GB card
 # OLLAMA_KEEP_ALIVE=30m               # How long Ollama keeps a model loaded
+# OLLAMA_USE_MMAP=false               # Leave off: memory-mapped model loads crawl when free RAM is short
 # MAINTENANCE_IDLE_SECONDS=120        # Memory/profile/diary work waits until the chat is quiet this long (0 = right away)
 # PERIODIC_REFLECTION=false           # Also write a reflection into the lorebook every 13 turns
 
@@ -143,8 +149,10 @@ COMFYUI_ROOT="../ComfyUI" # Absolute path or relative to project root
 COMFY_URL=http://127.0.0.1:8188
 COMFY_IMAGE_MODEL="realcartoonRealistic_v17.safetensors"
 # COMFY_FREE_AFTER_GENERATION=true    # Unload ComfyUI models from VRAM after each image/video
+# COMFY_FACE_WEIGHT=0.75              # How strongly the avatar steers the face in chat pictures (0 = off)
 
 # ComfyUI Video Configuration (Wan 2.2)
+# COMFY_VIDEO_URL=http://192.168.1.50:8188   # Optional: a second ComfyUI used only for video
 COMFY_VIDEO_UNET_HIGH="Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf"
 COMFY_VIDEO_UNET_LOW="Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf"
 COMFY_VIDEO_VAE="wan_2.1_vae.safetensors"
@@ -154,11 +162,21 @@ COMFY_VIDEO_CLIP="umt5_xxl_fp8_e4m3fn_scaled.safetensors"
 # TTS_URL=http://localhost:8000      # F5-TTS service (also serves speech-to-text for call mode)
 # CALL_TTS_STEPS=16                   # Voice sampling steps during a call (normal playback uses 32); fewer is faster
 
+# Web search (see "Web Search" below)
+WEB_SEARCH=false
+# BRAVE_API_KEY=                      # Optional: Brave is asked first, SearXNG is the fallback
+# SEARCH_URL=http://127.0.0.1:8890    # The local SearXNG instance
+
+# Storage
+# CLEANUP_AFTER_DAYS=7                # Unused recordings and pictures are deleted after this many days (0 = never)
+
 # Logging & Debugging
 LOG_LEVEL=info
 LOG_LLM_PROMPTS=false
 LOG_COMFY_WORKFLOWS=false
 ```
+
+`.env.example` lists every setting with a comment.
 
 ### 5. Database Setup
 
@@ -265,6 +283,8 @@ On a single GPU the services compete for VRAM, so the app manages it:
 
 `scripts/backup.sh` archives the SQLite database, the Hindsight (pg0) databases and uploaded media to `~/backups`; run it from cron.
 
+Before copying, it runs `scripts/cleanup_orphans.js`, which deletes files that nothing in the database refers to and that are more than an hour old: recordings, chat pictures, and leftover avatar pictures. Avatars, persona pictures and look pictures that are in use are kept. Because it runs first, a file it removes is not in that night's archive.
+
 ## Project Structure
 
 - `src/`
@@ -280,6 +300,8 @@ On a single GPU the services compete for VRAM, so the app manages it:
   - `manage-memories.ts`: CLI for listing, deleting and reprocessing Hindsight memories.
   - `switch-hindsight.sh`: Switch the `hindsight` service to Hindsight 1.3 and back.
   - `backup.sh`: Backup of databases and media.
+  - `cleanup_orphans.js`: Removes media files nothing refers to; run by `backup.sh`.
+  - `setup-searxng.sh`: Installs the local SearXNG search service in Docker (`remove` takes it away).
   - `sync-banks.ts`: Syncs Hindsight memory bank configurations for all characters.
 - `public/` - Static assets, including PWA manifest and icons.
 

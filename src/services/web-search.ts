@@ -21,8 +21,13 @@ const host = (url: string) => new URL(url).hostname.replace(/^www\./, '');
 
 type Found = { hits: SearchHit[]; answers: string[] };
 
-/** Search engines mark the matched words with tags such as <strong>; the model only needs the words. */
-const plain = (text: unknown, max: number) => clean(decodeEntities(String(text ?? '').replace(/<[^>]*>/g, '')), max);
+/**
+ * Search engines mark the matched words with tags such as <strong>; the model only needs the words.
+ * Tags are removed, then any angle bracket left over (an unfinished or nested tag), so no markup
+ * survives. The result goes into a prompt and is shown as plain text, never as HTML.
+ */
+const plain = (text: unknown, max: number) =>
+    clean(decodeEntities(String(text ?? '').replace(/<[^>]*>/g, '').replace(/[<>]/g, '')), max);
 
 /** Collects results into hits: https only, public hosts only, no address twice. */
 function collect(results: { url?: unknown; title?: unknown; snippet?: unknown }[]): SearchHit[] {
