@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { CONFIG } from '@/config';
 import fs from 'fs';
 import path from 'path';
+import { eq } from 'drizzle-orm';
+import { db } from '@/lib/db';
+import { characters } from '@/lib/db/schema';
+import { publicFile } from '@/lib/comfy-jobs';
 import { Logger } from '@/lib/logger';
 
 // Helper to queue prompt
@@ -45,7 +49,7 @@ export async function POST(req: NextRequest) {
     try {
         const body = await req.json();
         Logger.debug('[Generate API] Request Body:', JSON.stringify(body, null, 2));
-        const { description, useImg2Img, sourceImage, type } = body;
+        const { description, useImg2Img, sourceImage, type, characterId } = body;
 
         // 1. Select & Prepare Workflow
         let workflowFilename = 'mellowcake_character_avatar.json'; // Default (Avatar Txt2Img)
@@ -54,6 +58,18 @@ export async function POST(req: NextRequest) {
             workflowFilename = 'mellowcake-ai-avatar-image-2-image.json';
         } else if (type === 'message') {
             workflowFilename = 'mellowcake_message_imagen.json';
+        }
+
+        // A chat picture of the character uses the avatar as a face reference, so the face stays the
+        // same from one picture to the next. Without a usable avatar it is made from the text alone.
+        let faceReference: string | null = null;
+        if (type === 'message' && !useImg2Img && characterId !== undefined && CONFIG.COMFY_FACE_WEIGHT > 0) {
+            const character = await db.query.characters.findFirst({ where: eq(characters.id, Number(characterId)) });
+            const avatar = character?.avatarPath ? publicFile(character.avatarPath) : null;
+            if (avatar && fs.existsSync(avatar)) {
+                faceReference = avatar;
+                workflowFilename = 'mellowcake_message_imagen_face.json';
+            }
         }
 
         Logger.debug(`[Generate API] useImg2Img: ${useImg2Img}, type: ${type}`);
@@ -70,6 +86,11 @@ export async function POST(req: NextRequest) {
         // 1b. Inject Model Config
         if (workflow['4']) {
             workflow['4'].inputs.ckpt_name = CONFIG.COMFY_IMAGE_MODEL;
+        }
+
+        if (faceReference) {
+            workflow['30'].inputs.image = await uploadImageToComfy(faceReference);
+            workflow['33'].inputs.weight = CONFIG.COMFY_FACE_WEIGHT;
         }
 
         // 2. Handle Image-to-Image Specifics
@@ -120,7 +141,7 @@ export async function POST(req: NextRequest) {
         const queueRes = await queuePrompt(workflow);
         const promptId = queueRes.prompt_id;
 
-        return NextResponse.json({ status: 'queued', promptId });
+        return NextResponse.json({ status: 'queued', promptId, faceReference: Boolean(faceReference) });
 
     } catch (error: any) {
         Logger.error('Generate error:', error);

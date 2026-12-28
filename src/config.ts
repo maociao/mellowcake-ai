@@ -21,6 +21,9 @@ export const CONFIG = {
     // many seconds, so the helper model never evicts the chat model mid-conversation. 0 = run at once.
     MAINTENANCE_IDLE_SECONDS: Math.max(0, parseInt(process.env.MAINTENANCE_IDLE_SECONDS || '120', 10) || 0),
     OLLAMA_KEEP_ALIVE: process.env.OLLAMA_KEEP_ALIVE || '30m',
+    // Off by default: a memory-mapped load needs the whole model file to fit in free RAM and
+    // becomes many times slower when it does not, enough to hit Ollama's load timeout.
+    OLLAMA_USE_MMAP: process.env.OLLAMA_USE_MMAP === 'true',
     TTS_URL: process.env.TTS_URL || 'http://localhost:8000',
     // Speech to text for call mode; served by the TTS service unless pointed elsewhere.
     STT_URL: process.env.STT_URL || process.env.TTS_URL || 'http://localhost:8000',
@@ -33,6 +36,8 @@ export const CONFIG = {
     COMFY_FREE_AFTER_GENERATION: process.env.COMFY_FREE_AFTER_GENERATION !== 'false',
     COMFYUI_ROOT: process.env.COMFYUI_ROOT || '../ComfyUI',
     COMFY_IMAGE_MODEL: process.env.COMFY_IMAGE_MODEL || 'realcartoonRealistic_v17.safetensors',
+    // How strongly the avatar steers the face in chat pictures (0 switches it off, about 1 is the useful maximum).
+    COMFY_FACE_WEIGHT: Number(process.env.COMFY_FACE_WEIGHT ?? 0.75),
     COMFY_VIDEO_UNET_HIGH: process.env.COMFY_VIDEO_UNET_HIGH || 'Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf',
     COMFY_VIDEO_UNET_LOW: process.env.COMFY_VIDEO_UNET_LOW || 'Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf',
     COMFY_VIDEO_VAE: process.env.COMFY_VIDEO_VAE || 'wan_2.1_vae.safetensors',

@@ -78,7 +78,7 @@ export async function warmModel(model: string): Promise<void> {
         const response = await fetch(`${CONFIG.OLLAMA_URL}/api/generate`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model, prompt: '', keep_alive: CONFIG.OLLAMA_KEEP_ALIVE, options: { num_ctx } }),
+            body: JSON.stringify({ model, prompt: '', keep_alive: CONFIG.OLLAMA_KEEP_ALIVE, options: loadOptions(num_ctx) }),
         });
         await response.text();
         if (response.ok) Logger.info(`[LLM] Reloaded ${model} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
@@ -88,8 +88,16 @@ export async function warmModel(model: string): Promise<void> {
     }
 }
 
+/**
+ * Options that decide how Ollama loads a model. They must be the same on every request: a
+ * request that differs in one of them makes Ollama unload the model and load it again.
+ */
+export function loadOptions(num_ctx?: number) {
+    return { num_ctx: num_ctx || CONFIG.OLLAMA_NUM_CTX, use_mmap: CONFIG.OLLAMA_USE_MMAP };
+}
+
 // Ollama applies its own (small) default context unless num_ctx is sent on every request.
-function buildOptions(params: LLMParams) {
+export function buildOptions(params: LLMParams) {
     const options: Record<string, unknown> = {
         temperature: params.temperature,
         top_p: params.top_p,
@@ -97,7 +105,7 @@ function buildOptions(params: LLMParams) {
         min_p: params.min_p,
         repeat_penalty: params.repeat_penalty,
         num_predict: params.num_predict,
-        num_ctx: params.num_ctx || CONFIG.OLLAMA_NUM_CTX,
+        ...loadOptions(params.num_ctx),
         stop: params.stop,
     };
     for (const key of Object.keys(options)) {
