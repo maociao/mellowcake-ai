@@ -75,7 +75,7 @@ Environment=HINDSIGHT_API_LLM_BASE_URL=${OLLAMA_BASE}
 Environment=HINDSIGHT_API_ENABLE_OBSERVATIONS=${ENABLE_OBSERVATIONS}
 Environment="HINDSIGHT_API_RETAIN_MISSION=${RETAIN_MISSION}"
 ExecStart=
-ExecStart=${HINDSIGHT_HOME}/venv/bin/hindsight-api --host 0.0.0.0 --port 8888
+ExecStart=${HINDSIGHT_HOME}/venv/bin/hindsight-api --host 127.0.0.1 --port 8888
 EOF
     systemctl daemon-reload
     systemctl restart "${SERVICE}"

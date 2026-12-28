@@ -9,7 +9,7 @@ WorkingDirectory=%PROJECT_ROOT%/hindsight_service/hindsight-api
 EnvironmentFile=-%PROJECT_ROOT%/.env.local
 Environment=PORT=8888
 
-ExecStart=%PROJECT_ROOT%/hindsight_service/hindsight-api/venv/bin/python -m hindsight_api.main --port 8888 --host 0.0.0.0
+ExecStart=%PROJECT_ROOT%/hindsight_service/hindsight-api/venv/bin/python -m hindsight_api.main --port 8888 --host 127.0.0.1
 Restart=always
 RestartSec=3
 

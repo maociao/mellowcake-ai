@@ -170,4 +170,6 @@ def transcribe(audio: UploadFile = File(...), language: str = Form("")):
             os.remove(path)
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    # Local only by default: the service has no login of its own, and the app calls it on this machine.
+    # Set TTS_HOST=0.0.0.0 only if the app runs on another machine, behind a firewall.
+    uvicorn.run(app, host=os.environ.get("TTS_HOST", "127.0.0.1"), port=8000)
