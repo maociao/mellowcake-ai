@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { safeFileName } from '@/lib/safe-path';
+import { fileInside, safeFileName } from '@/lib/safe-path';
 import { Logger } from '@/lib/logger';
 
 const PUBLIC = () => path.join(process.cwd(), 'public');
@@ -21,17 +21,23 @@ export function adoptAvatar(avatarPath: unknown, characterName: unknown): string
     if (!filename) return null;
 
     const charDir = path.join(PUBLIC(), 'characters');
-    if (fs.existsSync(path.join(charDir, filename))) return avatarPath;
+    const settled = fileInside(charDir, filename);
+    if (settled && fs.existsSync(settled)) return avatarPath;
 
-    const source = ['temp', 'imagen-cache'].map(dir => path.join(PUBLIC(), dir, filename)).find(file => fs.existsSync(file));
+    const source = ['temp', 'imagen-cache']
+        .map(dir => fileInside(path.join(PUBLIC(), dir), filename))
+        .find(file => file && fs.existsSync(file));
     if (!source) return avatarPath;
 
     const safeName = (typeof characterName === 'string' && characterName ? characterName : 'character')
         .replace(/[^a-z0-9]/gi, '_').toLowerCase();
-    const finalFilename = `${safeName}_${Date.now()}${path.extname(filename)}`;
+    const extension = path.extname(filename).replace(/[^.a-z0-9]/gi, '');
+    const finalFilename = `${safeName}_${Date.now()}${extension}`;
+    const target = fileInside(charDir, finalFilename);
+    if (!target) return null;
     try {
         fs.mkdirSync(charDir, { recursive: true });
-        fs.copyFileSync(source, path.join(charDir, finalFilename));
+        fs.copyFileSync(source, target);
         fs.rmSync(source, { force: true });
         Logger.info(`[Avatar] Moved ${filename} to ${finalFilename}`);
         return `/api/avatars/${finalFilename}`;

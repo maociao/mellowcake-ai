@@ -47,8 +47,12 @@ export type JobState =
     | { state: 'failed'; error: string }
     | { state: 'done'; outputs: Record<string, any> };
 
+/** ComfyUI job ids are UUIDs. Anything else from a request is not put into a URL. */
+export const isJobId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(value);
+
 export async function jobState(baseUrl: string, promptId: string): Promise<JobState> {
-    const finished = async () => (await (await fetchWithTimeout(`${baseUrl}/history/${promptId}`)).json())[promptId];
+    if (!isJobId(promptId)) return { state: 'unknown' };
+    const finished = async () => (await (await fetchWithTimeout(`${baseUrl}/history/${encodeURIComponent(promptId)}`)).json())[promptId];
     let entry = await finished();
     if (!entry) {
         const queue = await (await fetchWithTimeout(`${baseUrl}/queue`)).json();
