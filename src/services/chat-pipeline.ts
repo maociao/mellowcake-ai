@@ -7,7 +7,7 @@ import { profileService } from './profile-service';
 import { rawSqlite } from '@/lib/db';
 import { diaryService } from './diary-service';
 import { excerptService } from './excerpt-service';
-import { contextManager, formatTimeAgo, parseDbDate, cleanMessageContent, estimateTokens, type BuildContextResult } from '@/lib/context-manager';
+import { contextManager, formatTimeAgo, parseDbDate, cleanMessageContent, estimateTokens, withoutSearchReminders, type BuildContextResult } from '@/lib/context-manager';
 import { trimResponse, sanitizeQuotes } from '@/lib/text-utils';
 import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
@@ -331,21 +331,26 @@ export async function streamReply(
         const found = await research(query);
 
         // The findings ride on the last message, the one being answered.
-        const messages = built.messages.map(m => ({ ...m }));
+        const messages = withoutSearchReminders(built.messages);
         const last = messages[messages.length - 1];
         last.content = `${last.content}\n\n${searchResultsBlock(found, built.userName, built.selfName)}`;
         const fitted = fitToWindow(messages, built.numCtx, built.numPredict);
 
-        raw = '';
-        shown = 0;
-        for await (const delta of llmService.chatStream(model, fitted, params, stats)) {
-            raw += delta;
-            // One search per reply: a second tag is hidden and dropped.
-            const visible = stripSearchTags(scanForSearch(raw).visible);
-            if (visible.length > shown) {
-                emit({ type: 'token', text: visible.slice(shown) });
-                shown = visible.length;
+        // Two tries: a model that answers with nothing but another tag would leave an empty reply.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            raw = '';
+            shown = 0;
+            for await (const delta of llmService.chatStream(model, fitted, params, stats)) {
+                raw += delta;
+                // One search per reply: a second tag is hidden and dropped.
+                const visible = stripSearchTags(scanForSearch(raw).visible);
+                if (visible.length > shown) {
+                    emit({ type: 'token', text: visible.slice(shown) });
+                    shown = visible.length;
+                }
             }
+            if (stripSearchTags(raw).trim()) break;
+            Logger.warn('[Chat Pipeline] The answer after the search was empty; asking once more');
         }
         return { raw: stripSearchTags(raw), messages: fitted, sources: found.sources.length > 0 ? found.sources : null, searchQuery: query };
     }

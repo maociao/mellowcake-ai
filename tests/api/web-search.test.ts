@@ -125,6 +125,27 @@ describe('a reply that needs a search', () => {
         expect(events.filter(e => e.type === 'token').map(e => e.text).join('')).not.toContain('[SEARCH');
     });
 
+    it('takes the late reminders out of the answering prompt and retries an empty answer', async () => {
+        const withReminders = [
+            { role: 'system' as const, content: 'You are Zoe.\n[Web Search]\nTo search: [SEARCH: <short search query>]' },
+            { role: 'system' as const, content: 'It is Tuesday.\n\n[Tools] Zoe can search the web. To use it, reply with only: [SEARCH: <short query>]. More.' },
+            { role: 'user' as const, content: 'Matt: any news?\n\n(Voice call. Keep it short, then stop. If answering needs a web search, reply with only [SEARCH: <query>] instead.)' },
+        ];
+        const prompts = scriptedModel('[SEARCH: news]', '[SEARCH: news again]', 'Here is the news.');
+        searchService([{ url: 'https://a.example/', title: 'News', content: 'Something happened.' }]);
+        vi.mocked(fetchPublicPage).mockRejectedValue(new Error('no'));
+
+        const out = await streamReply('m', built(withReminders), {}, {}, () => { });
+
+        expect(out.raw).toBe('Here is the news.');
+        expect(prompts).toHaveLength(3);
+        // First prompt as built; the answering prompt without the late reminders, system prompt intact.
+        expect(prompts[0][1].content).toContain('[Tools]');
+        expect(prompts[1][0].content).toBe(withReminders[0].content);
+        expect(prompts[1][1].content).toBe('It is Tuesday.');
+        expect(prompts[1][2].content).toMatch(/^Matt: any news\?\n\n\(Voice call\. Keep it short, then stop\.\)\n\n\[Web search results/);
+    });
+
     it('streams an ordinary reply untouched', async () => {
         const prompts = scriptedModel('Just chatting [softly] here.');
         const events: Record<string, unknown>[] = [];
@@ -160,6 +181,35 @@ describe('search switches and prompt', () => {
         const text = (webSearch: boolean) => contextManager.buildChatMessages({ ...input, webSearch }).messages.map(m => m.content).join('\n');
         expect(text(true)).toContain('[SEARCH: <short search query>]');
         expect(text(false)).not.toContain('[SEARCH');
+    });
+
+    it('repeats a short reminder next to the message being answered, also in a call', () => {
+        const input = {
+            mode: 'chat' as const,
+            character: { id: 1, name: 'Zoe', description: 'd', personality: 'p' },
+            persona: { id: 2, name: 'Matt' },
+            history: [
+                { id: 1, role: 'user', content: 'hi', name: 'Matt', createdAt: new Date().toISOString() },
+                { id: 2, role: 'assistant', content: 'hello', name: 'Zoe', createdAt: new Date().toISOString() },
+                { id: 3, role: 'user', content: 'any news?', name: 'Matt', createdAt: new Date().toISOString() },
+            ],
+            numCtx: 8192, numPredict: 200,
+        } as unknown as Parameters<typeof contextManager.buildChatMessages>[0];
+        const build = (extra: object) => contextManager.buildChatMessages({ ...input, ...extra }).messages;
+
+        const chat = build({ webSearch: true });
+        // The block just before the last message carries the reminder.
+        expect(chat.at(-2)).toMatchObject({ role: 'system' });
+        expect(chat.at(-2)!.content).toContain('[Tools] Zoe can search the web');
+        expect(chat.at(-1)!.content).not.toContain('[SEARCH');
+
+        const call = build({ webSearch: true, callMode: true });
+        expect(call.at(-2)!.content).toContain('[Tools] Zoe can search the web');
+        expect(call.at(-1)!.content).toMatch(/If answering needs a web search, reply with only \[SEARCH: <query>\] instead\.\)$/);
+
+        for (const off of [build({ webSearch: false }), build({ webSearch: false, callMode: true })]) {
+            expect(off.map(m => m.content).join('\n')).not.toContain('[SEARCH');
+        }
     });
 
     it('drops the oldest turns, never the instructions or the last turns, to fit the window', () => {
