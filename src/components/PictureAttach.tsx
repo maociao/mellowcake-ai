@@ -164,11 +164,17 @@ export function SentPicture({ src, description }: { src: string; description: st
         return () => window.removeEventListener('keydown', onKey);
     }, [open]);
 
+
+    // The address comes out of message text, so it is rebuilt from the one shape a sent
+    // picture can have; anything else is not shown.
+    const name = /^\/api\/avatars\/(sent_[A-Za-z0-9._-]+)$/.exec(src)?.[1];
+    if (!name) return null;
+    const address = `/api/avatars/${encodeURIComponent(name)}`;
     return (
         <span className="my-2 block">
             <button type="button" onClick={() => setOpen(true)} className="block cursor-zoom-in" aria-label="Show this picture large">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={src} alt={description || 'Sent picture'} className="max-h-64 max-w-full rounded shadow-lg" />
+                <img src={address} alt={description || 'Sent picture'} className="max-h-64 max-w-full rounded shadow-lg" />
             </button>
             {open && createPortal(
                 <div
@@ -179,7 +185,7 @@ export function SentPicture({ src, description }: { src: string; description: st
                     className="fixed inset-0 z-[200] bg-black/90 flex flex-col items-center justify-center gap-3 p-3 cursor-zoom-out"
                 >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={src} alt="" className="max-w-full min-h-0 flex-1 object-contain rounded" />
+                    <img src={address} alt="" className="max-w-full min-h-0 flex-1 object-contain rounded" />
                     {/* What the character was told the picture shows: it never sees the picture itself. */}
                     <p className="max-w-2xl max-h-[25vh] overflow-y-auto text-sm text-gray-300 whitespace-normal">
                         {description ? <><span className="text-gray-500">Seen as: </span>{description}</> : 'This picture could not be viewed, so the character does not know what it shows.'}
