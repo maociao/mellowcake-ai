@@ -114,6 +114,24 @@ You can generate an image to illustrate the current scene, an object, or your ap
 [GENERATE_IMAGE: <very detailed visual description of characters, clothing, objects, setting, and lighting>]
 Use this feature when the user asks for a picture OR on your own initiative if the moment merits a visual aid (e.g. changing clothes, entering a new location, showing an item). Use commas to separate details and parentheses to group related details. Do not use character names, just use descriptions of their appearance. Do not ask for permission, just do it.`;
 
+const SEARCH_CALL_TAIL = ' If answering needs a web search, reply with only [SEARCH: <query>] instead.';
+
+/**
+ * The prompt for the answer that follows a search: the late reminders are taken out again,
+ * since the search has been done and they would only invite another tag. The full instructions
+ * in the system prompt stay, so the start of the prompt is unchanged and Ollama can reuse it.
+ */
+export function withoutSearchReminders<T extends { role: string; content: string }>(messages: T[]): T[] {
+    return messages.map(m => ({
+        ...m,
+        content: m.content.replace(/\n*\[Tools\] [^\n]*\[SEARCH:[^\n]*/g, '').split(SEARCH_CALL_TAIL).join(''),
+    }));
+}
+
+/** Repeated late in the prompt; see where it is used. */
+const webSearchReminder = (userName: string, charName: string) =>
+    `[Tools] ${charName} can search the web. To use it, reply with only: [SEARCH: <short query>]. Use it whenever ${userName} asks to look something up or asks about news, weather or other current facts. ${charName} knows no news without it, and never acts out a search (no typing sounds, no "let me check").`;
+
 const webSearchInstruction = (userName: string) => `[Web Search]
 You can look things up on the internet. Do it when ${userName} asks you to search for or look up something, or when a proper answer needs facts you do not have or that may have changed: news and current events, weather, prices, schedules, sports results, recent releases, or specific facts about real people, places, products and organisations.
 To search, reply with ONLY this tag and nothing else:
@@ -283,6 +301,11 @@ export const contextManager = {
         } else {
             turn.push(`\nContinue the conversation as ${selfName}. ${styleLine}`);
         }
+        // The full search instructions sit in the system prompt, far above a long history, where
+        // the model loses sight of them and acts out a search instead ("*typing sounds*"). A short
+        // reminder next to the message being answered is what makes it use the tag.
+        const searchOn = mode === 'chat' && input.webSearch === true && !passTurn;
+        if (searchOn) turn.push(`\n${webSearchReminder(userName, charName)}`);
         const turnContent = turn.join('\n');
         // Chat templates expect the user to speak before the model does; this stand-in is never saved.
         const passNudge: ChatMessage | null = passTurn
@@ -360,7 +383,7 @@ export const contextManager = {
         if (input.callMode && mode === 'chat' && !passTurn && out[insertAt]) {
             out[insertAt] = {
                 ...out[insertAt],
-                content: `${out[insertAt].content}\n\n(Voice call. Keep ${charName}'s reply short: one to three spoken sentences, at most one brief action between asterisks, then stop.)`,
+                content: `${out[insertAt].content}\n\n(Voice call. Keep ${charName}'s reply short: one to three spoken sentences, at most one brief action between asterisks, then stop.${searchOn ? SEARCH_CALL_TAIL : ''})`,
             };
         }
         out.splice(insertAt, 0, { role: 'system', content: turnContent });
