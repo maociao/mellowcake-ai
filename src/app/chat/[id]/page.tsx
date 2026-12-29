@@ -2301,10 +2301,10 @@ export default function ChatPage() {
                                     try { list = msg.sources ? JSON.parse(msg.sources)?.[msg.currentIndex || 0] ?? null : null; } catch { /* ignore */ }
                                     if (!Array.isArray(list) || list.length === 0) return null;
                                     return (
-                                        <div className="mt-2 pt-2 border-t border-white/10 text-xs text-white/60">
-                                            <span className="mr-1">Sources:</span>
+                                        <div className="mt-2 pt-2 border-t border-white/10 text-xs text-white/60 flex flex-wrap gap-x-2 gap-y-1 min-w-0">
+                                            <span>Sources:</span>
                                             {list.filter(s => typeof s?.url === 'string' && s.url.startsWith('https://')).map((s, i) => (
-                                                <a key={i} href={s.url} target="_blank" rel="noopener noreferrer nofollow" className="underline hover:text-white mr-2" title={s.url}>
+                                                <a key={i} href={s.url} target="_blank" rel="noopener noreferrer nofollow" className="underline hover:text-white break-all" title={s.url}>
                                                     {(() => { try { return new URL(s.url).hostname.replace(/^www\./, ''); } catch { return 'link'; } })()}
                                                 </a>
                                             ))}
