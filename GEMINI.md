@@ -64,7 +64,7 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
   - Layout: stable system prompt (character, persona, always-on lore, relationship profile, diary, summary) → history window → a per-turn system block (date/time, recalled memories, triggered lore, past excerpts) just before the latest message. Keeping the volatile part late lets Ollama reuse its prompt cache.
 - **Messages are never deleted to save context.** `chat_sessions.context_start_message_id` marks where the verbatim window starts; messages before it are folded into the rolling `summary` (`summarized_up_to_message_id`).
 - **Layers**:
-  - Relationship profile (`relationship_profiles`, `profile-service.ts`): always in context, rewritten by the utility model every 3 user turns, user-editable.
+  - Relationship profile (`relationship_profiles`, `profile-service.ts`): always in context, rewritten by the utility model every 3 user turns, user-editable. Each of its three sections (about the user, relationship, open threads) has its own size limit (`profile-sections.ts`); a section that outgrows it is shortened by the utility model and then cut, so a long list of facts cannot push the open threads out.
   - Diary (`diary_entries`, `diary-service.ts`): one entry per finished conversation sitting (quiet for 3h), last 3 in context. Entries belong to the character, not to a persona; the relationship profile is per character and persona.
   - Hindsight (`memory-service.ts`): `retainTranscript` sends each slice of conversation exactly once (`last_retained_message_id`); `recallForContext` injects only the top few results.
   - Past excerpts (`excerpt-service.ts`): SQLite FTS5 over `chat_messages`.
