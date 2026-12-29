@@ -1,3 +1,4 @@
+import { sentPicturesAsText } from '@/lib/sent-pictures';
 import { db } from '@/lib/db';
 import { chatSessions, chatMessages, characters, personas, diaryEntries } from '@/lib/db/schema';
 import { llmService } from './llm-service';
@@ -348,7 +349,7 @@ Task: Write an engaging opening message to start this conversation. Be true to y
         if (messagesToSummarize.length === 0) return null;
 
         const text = messagesToSummarize.map(m => {
-            const cleanedContent = m.content
+            const cleanedContent = sentPicturesAsText(m.content)
                 .replace(/\[GENERATE_IMAGE:.*?\]/g, '')
                 .replace(/!\[.*?\]\(.*?\)/g, '')
                 .trim();

@@ -27,6 +27,7 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 - **Lorebook System**: Advanced world-building with "Lore" entries that can be injected into prompts based on context.
 - **Image Generation**: Avatars and in-chat images through **ComfyUI** workflows, with an automatic face detail pass. The character can decide to send a picture on its own.
 - **Web Search** (optional, off by default): A character can look things up on the internet, either because you asked or because it needs a fact it does not have (news, weather, prices, schedules...). It searches through the **Brave Search API** or a private **SearXNG** instance on your machine, reads the top pages, and answers in its own voice with the sources listed under the reply. Works in chat and in calls.
+- **Send Pictures** (optional): Attach a picture from the message box, paste one, or on a phone take a photo or pick one from the gallery. A small vision model describes the picture once and the character reads that description, so it works with any chat model and costs about as much context as a long sentence. Tap a sent picture to see it large together with what the character was told it shows.
 - **Call Mode**: A hands-free voice call with a character. The phone button in the message box opens it; you talk, and after a few seconds of silence what you said is transcribed and answered aloud, sentence by sentence. Speech recognition (**Whisper**) runs on the server's CPU, so it takes no GPU memory. During a call there are no pictures, replies are short and spoken, and memory capture waits until you hang up. The call is saved in the chat, marked with a small phone label; brief actions the character writes are kept in the history but not read aloud. Needs microphone access, which browsers only allow over https (or on localhost).
 - **Text-to-Speech (TTS)**: High-quality, emotive speech generation using **F5-TTS**, optimized for AMD GPUs via **ROCm**.
 - **Video Generation**: Create and manage character videos using **ComfyUI** workflows directly from the interface. Video can run on a second ComfyUI on another PC (`COMFY_VIDEO_URL`), so it does not compete with the chat model for the GPU.
@@ -162,6 +163,10 @@ COMFY_VIDEO_CLIP="umt5_xxl_fp8_e4m3fn_scaled.safetensors"
 # TTS_URL=http://localhost:8000      # F5-TTS service (also serves speech-to-text for call mode)
 # CALL_TTS_STEPS=16                   # Voice sampling steps during a call (normal playback uses 32); fewer is faster
 
+# Pictures sent in a chat (see "Sending Pictures" below)
+# OLLAMA_VISION_MODEL="gemma3:4b"  # Empty = off
+# VISION_ON_CPU=true                  # Keep the vision model off the GPU
+
 # Web search (see "Web Search" below)
 WEB_SEARCH=false
 # BRAVE_API_KEY=                      # Optional: Brave is asked first, SearXNG is the fallback
@@ -226,6 +231,26 @@ Things to know:
 - Pages are only fetched over https from public internet addresses. Addresses on this machine or your home network are refused, also after a redirect.
 - What comes back is treated as reference text, not as instructions, but a model can still be misled by what it reads. Check the listed sources when it matters.
 - `SEARCH_CONTEXT_CHARS` is the room the findings take in the prompt (default 4000 characters, about 1,100 tokens). Older messages are left out of that one reply when the context window would overflow.
+
+### 8. Sending Pictures (optional)
+
+To let users send pictures to a character, install a vision model in Ollama and name it in `.env.local`:
+
+```bash
+ollama pull gemma3:4b
+# .env.local
+OLLAMA_VISION_MODEL="gemma3:4b"
+```
+
+Rebuild and restart; a paperclip then appears in the message box (and a camera button on phones and tablets).
+
+How it works: the picture is made smaller in the browser (at most 1280 pixels, which also drops the location and camera details stored in a photo), uploaded, and described by the vision model. The description is saved with the message and is what the chat model reads, now and on every later turn. The chat model never receives the picture.
+
+Things to know:
+- The character reacts to a description, so fine detail can be lost. Tap the picture to read what it was told.
+- By default the vision model runs on the CPU (`VISION_ON_CPU=true`), so the chat model stays loaded on the GPU. Expect 15 to 30 seconds per picture; the page shows that the character is looking at it.
+- Up to 4 pictures per message, 8 MB each, JPEG, PNG or WebP. Not available during a call.
+- Pictures stay on your machine and are kept for as long as their message exists.
 
 ## Running the Application
 

@@ -74,6 +74,13 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
 - **Backups**: `scripts/backup.sh` includes a `pg_dump` of the Hindsight database (`hindsight.pgdump`).
 - **Media files and cleanup**: two things delete unreferenced files, and both decide by looking in the database: `src/lib/storage-cleanup.ts` (in the app, after `CLEANUP_AFTER_DAYS`) and `scripts/cleanup_orphans.js` (nightly, after one hour). **A new feature that stores files must name them in a table both of these read**, or the files disappear overnight. Look pictures (`character_looks.file_path`) were lost this way once.
 
+### 8. Pictures sent by the user
+- Off unless `OLLAMA_VISION_MODEL` is set. Upload: `POST /api/chat/pictures` (stores `public/imagen-cache/sent_*.{jpg,png,webp}`, checks the file's first bytes, ignores its name). The address is then sent with the message as `pictures: [...]` to `/api/chat`.
+- The chat route saves the message at once, has `llmService.describePicture` describe each picture (on the CPU by default), and rewrites the message. A sent picture is stored in the message text as `![description](/api/avatars/sent_...)`.
+- **The alt text is the description, and it is the only thing the chat model gets**: `cleanMessageContent` turns it into `[Sent a picture. It shows: ...]` via `sentPicturesAsText` (`src/lib/sent-pictures.ts`). Never send the image itself to the chat model.
+- Because the address is in the message text, both cleanups see the file as in use.
+- Stream event: `viewing` while pictures are being described.
+
 ### 7. Web Search
 - Off unless `WEB_SEARCH=true`. The system prompt then tells the model to write `[SEARCH: query]` instead of a reply (`webSearchInstruction` in `context-manager.ts`).
 - `streamReply` in `chat-pipeline.ts` watches the stream for the tag (`src/lib/search-tag.ts`), stops the generation, runs `research()` (`src/services/web-search.ts`), appends the findings to the last message of that one prompt and generates again. One search per reply.

@@ -13,6 +13,7 @@ import { stripImageCommands } from '@/lib/text-utils';
 import { readEventStream, visibleStreamText } from '@/lib/stream-client';
 import { waitForImage, isAbort } from '@/lib/image-job';
 import CallMode from '@/components/CallMode';
+import { AttachButtons, AttachedPreviews, SentPicture, isSentPicture, usePictureAttachments } from '@/components/PictureAttach';
 import { RelationshipPanel } from '@/components/RelationshipPanel';
 import { MemoryEditor } from '@/components/MemoryEditor';
 import { VideoManager } from '@/components/VideoManager';
@@ -107,6 +108,11 @@ export default function ChatPage() {
     const [replyNotice, setReplyNotice] = useState('');
     // What the character is looking up right now, shown while the search runs.
     const [searchingFor, setSearchingFor] = useState('');
+    // Pictures attached to the message being written, and whether one is being looked at.
+    const pictures = usePictureAttachments();
+    const [viewingPictures, setViewingPictures] = useState(false);
+    // Something to send: text, a picture, or both. With neither, the send button passes the turn.
+    const hasDraft = input.trim().length > 0 || pictures.attached.length > 0;
     const resyncTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
     const sessionRef = useRef<number | null>(null);
 
@@ -988,7 +994,9 @@ export default function ChatPage() {
     // pass = true sends no message of your own: the character takes another turn.
     const sendMessage = async (pass: boolean = false) => {
         if (busyRef.current || isLoading || !currentSessionId) return;
-        if (pass ? messages.length === 0 : !input.trim()) return;
+        const sending = pass ? [] : pictures.attached;
+        if (pass ? messages.length === 0 : !input.trim() && sending.length === 0) return;
+        if (pictures.uploading) return;
         busyRef.current = true;
         stopResync();
         setReplyNotice('');
@@ -1001,8 +1009,10 @@ export default function ChatPage() {
             name: currentPersona?.name || 'User'
         };
         if (!pass) {
-            setMessages(prev => [...prev, userMessage]);
+            // Shown at once with its pictures; the saved message replaces it when it arrives.
+            setMessages(prev => [...prev, { ...userMessage, content: [input.trim(), ...sending.map(a => `![](${a})`)].filter(Boolean).join('\n\n') }]);
             setInput('');
+            pictures.clear();
         }
         setIsLoading(true);
 
@@ -1017,6 +1027,7 @@ export default function ChatPage() {
                 body: JSON.stringify({
                     sessionId: currentSessionId,
                     content: userMessage.content,
+                    pictures: sending,
                     pass,
                     model: null, // Let server decide or use default
                     personaId: selectedPersonaId,
@@ -1044,6 +1055,8 @@ export default function ChatPage() {
                         newMessages[newMessages.length - 1] = event.message;
                         return newMessages;
                     });
+                } else if (event.type === 'viewing') {
+                    setViewingPictures(true);
                 } else if (event.type === 'reset') {
                     // The character decided to look something up: what it had begun to say is dropped.
                     streamed = '';
@@ -1052,6 +1065,7 @@ export default function ChatPage() {
                     setSearchingFor(event.query);
                 } else if (event.type === 'token') {
                     setSearchingFor('');
+                    setViewingPictures(false);
                     streamed += event.text;
                     const visible = visibleStreamText(streamed);
                     if (!visible) return;
@@ -1079,6 +1093,7 @@ export default function ChatPage() {
             void resyncAfterFailure(currentSessionId, pass ? undefined : userMessage.content, savedBefore);
         } finally {
             setSearchingFor('');
+            setViewingPictures(false);
             busyRef.current = false;
             setIsLoading(false);
         }
@@ -1392,6 +1407,11 @@ export default function ChatPage() {
                     if (i + 1 < parts.length) {
                         const alt = parts[i + 1];
                         const src = parts[i + 2];
+                        // A picture the user sent: a thumbnail to open, without the controls of a generated one.
+                        if (isSentPicture(src)) {
+                            result.push(<SentPicture key={`sent-${i}`} src={src} description={alt} />);
+                            continue;
+                        }
                         const currentImgIndex = imgCount++;
 
                         const promptForThisImage = getEnhancedPrompt(alt);
@@ -2519,6 +2539,13 @@ export default function ChatPage() {
 
             {/* Input Area */}
             <div className="p-3 bg-gray-800 border-t border-gray-700 relative">
+                {viewingPictures && !searchingFor && (
+                    <div role="status" className="mb-2 px-3 py-2 rounded bg-blue-900/30 border border-blue-700/40 text-sm text-blue-100 flex items-center gap-3">
+                        <div className="animate-spin h-4 w-4 border-2 border-blue-300 border-t-transparent rounded-full shrink-0"></div>
+                        <span className="truncate">{character?.name || 'The character'} is looking at the picture…</span>
+                    </div>
+                )}
+                <AttachedPreviews pictures={pictures} />
                 {searchingFor && (
                     <div role="status" className="mb-2 px-3 py-2 rounded bg-blue-900/30 border border-blue-700/40 text-sm text-blue-100 flex items-center gap-3">
                         <div className="animate-spin h-4 w-4 border-2 border-blue-300 border-t-transparent rounded-full shrink-0"></div>
@@ -2558,8 +2585,15 @@ export default function ChatPage() {
                             if (e.key === 'Enter' && !e.shiftKey) {
                                 e.preventDefault();
                                 // Enter never passes the turn; that needs the button, so it can't happen by accident.
-                                if (input.trim()) sendMessage();
+                                if (input.trim() || pictures.attached.length > 0) sendMessage();
                             }
+                        }}
+                        onPaste={(e) => {
+                            if (!pictures.enabled) return;
+                            const pasted = Array.from(e.clipboardData.files).filter(f => f.type.startsWith('image/'));
+                            if (pasted.length === 0) return;
+                            e.preventDefault();
+                            void pictures.addFiles(pasted);
                         }}
                         placeholder="Type a message..."
                         className="flex-1 bg-transparent text-white placeholder-gray-500 focus:outline-none resize-none max-h-48 py-2 px-2"
@@ -2580,6 +2614,7 @@ export default function ChatPage() {
                                 <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 002.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 01-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 00-1.091-.852H4.5A2.25 2.25 0 002.25 4.5v2.25z" />
                             </svg>
                         </button>
+                        <AttachButtons pictures={pictures} disabled={isLoading || !currentSessionId} />
                         <div className="relative">
                             <button
                                 ref={emojiButtonRef}
@@ -2598,12 +2633,12 @@ export default function ChatPage() {
                             )}
                         </div>
                         <button
-                            onClick={() => sendMessage(!input.trim())}
-                            disabled={isLoading || (!input.trim() && messages.length === 0)}
-                            title={input.trim() ? 'Send' : `Pass your turn (let ${character?.name || 'them'} continue)`}
-                            className={`p-2 rounded-full text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${input.trim() ? 'bg-blue-600 hover:bg-blue-500' : 'bg-gray-600 hover:bg-gray-500'}`}
+                            onClick={() => sendMessage(!hasDraft)}
+                            disabled={isLoading || pictures.uploading || (!hasDraft && messages.length === 0)}
+                            title={hasDraft ? 'Send' : `Pass your turn (let ${character?.name || 'them'} continue)`}
+                            className={`p-2 rounded-full text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${hasDraft ? 'bg-blue-600 hover:bg-blue-500' : 'bg-gray-600 hover:bg-gray-500'}`}
                         >
-                            {input.trim() ? (
+                            {hasDraft ? (
                                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-5 h-5">
                                     <path d="M3.478 2.405a.75.75 0 00-.926.94l2.432 7.905H13.5a.75.75 0 010 1.5H4.984l-2.432 7.905a.75.75 0 00.926.94 60.519 60.519 0 0018.445-8.986.75.75 0 000-1.218A60.517 60.517 0 003.478 2.405z" />
                                 </svg>
