@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Logger } from '@/lib/logger';
 
 interface Look { id: number; name: string; filePath: string; createdAt: string; outfit: string | null; scene: string | null; pose: string | null }
@@ -26,6 +27,17 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
     // What was typed is kept between generations (and visits), so a look can be retried with small changes.
     const [form, setForm] = useState<Form>(EMPTY_FORM);
     const [error, setError] = useState('');
+    // The look whose idle loops are unrolled. One at a time, so only its videos are loaded and playing.
+    const [openLook, setOpenLook] = useState<number | null>(null);
+    // The picture or loop shown large for a closer look.
+    const [zoom, setZoom] = useState<{ kind: 'image' | 'video'; src: string } | null>(null);
+
+    useEffect(() => {
+        if (!zoom) return;
+        const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setZoom(null); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [zoom]);
     const jobsRef = useRef<Job[]>([]);
 
     const saveJobs = useCallback((next: Job[]) => {
@@ -143,6 +155,7 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
     const editLookText = (look: Look) => updateForm({ outfit: look.outfit || '', scene: look.scene || '', pose: look.pose || '' });
 
     const createLoop = (look: Look) => {
+        setOpenLook(look.id);
         const action = (form.actions[look.id] || '').trim();
         void start(
             '/api/videos/generate',
@@ -228,8 +241,15 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
                     return (
                         <div key={look.id} className="bg-gray-800 p-3 rounded">
                             <div className="flex gap-3">
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img src={look.filePath} alt={look.name} className={`w-24 aspect-[15/26] object-cover rounded bg-black shrink-0 ${remaking(look.id) ? 'opacity-40 animate-pulse' : ''}`} />
+                                <button
+                                    type="button"
+                                    onClick={() => setZoom({ kind: 'image', src: look.filePath })}
+                                    aria-label="Show this look large"
+                                    className="shrink-0 self-start cursor-zoom-in"
+                                >
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img src={look.filePath} alt={look.name} className={`w-24 aspect-[15/26] object-cover rounded bg-black ${remaking(look.id) ? 'opacity-40 animate-pulse' : ''}`} />
+                                </button>
                                 <div className="flex-1 min-w-0 space-y-2">
                                     <div className="text-sm break-words">{look.name || 'Look'}</div>
                                     <input
@@ -272,16 +292,31 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
                                             Delete look
                                         </button>
                                     </div>
-                                    <div className="text-xs text-gray-400">
-                                        {own.length ? `${own.filter(c => c.enabled).length} of ${own.length} loops used in calls` : 'No idle loops yet'}
-                                    </div>
+                                    {own.length > 0 ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => setOpenLook(openLook === look.id ? null : look.id)}
+                                            aria-expanded={openLook === look.id}
+                                            className="flex items-center gap-2 text-xs text-gray-300 hover:text-white py-1"
+                                        >
+                                            <span className={`inline-block transition-transform ${openLook === look.id ? 'rotate-90' : ''}`} aria-hidden="true">▸</span>
+                                            {openLook === look.id ? 'Hide' : 'Show'} idle loops ({own.filter(c => c.enabled).length} of {own.length} used in calls)
+                                        </button>
+                                    ) : (
+                                        <div className="text-xs text-gray-400">No idle loops yet</div>
+                                    )}
                                 </div>
                             </div>
-                            {own.length > 0 && (
+                            {own.length > 0 && openLook === look.id && (
                                 <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 mt-3">
                                     {own.map(clip => (
                                         <div key={clip.id} className="space-y-1">
-                                            <video src={clip.filePath} className={`w-full aspect-[15/26] object-cover rounded bg-black ${clip.enabled ? '' : 'opacity-40'}`} muted loop playsInline autoPlay preload="metadata" />
+                                            <video
+                                                src={clip.filePath}
+                                                onClick={() => setZoom({ kind: 'video', src: clip.filePath })}
+                                                className={`w-full aspect-[15/26] object-cover rounded bg-black cursor-zoom-in ${clip.enabled ? '' : 'opacity-40'}`}
+                                                muted loop playsInline autoPlay preload="metadata"
+                                            />
                                             <div className="flex justify-between items-center gap-1">
                                                 <button
                                                     onClick={() => void toggleClip(clip)}
@@ -314,6 +349,24 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
                 })}
                 {looks.length === 0 && jobs.length === 0 && <p className="text-gray-500 text-center py-2 text-sm">No looks yet. Create one to start.</p>}
             </div>
+
+            {zoom && createPortal(
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Large view. Click or tap anywhere to close."
+                    onClick={() => setZoom(null)}
+                    className="fixed inset-0 z-[200] bg-black/90 flex items-center justify-center p-2 cursor-zoom-out"
+                >
+                    {zoom.kind === 'image' ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={zoom.src} alt="" className="max-w-full max-h-full object-contain rounded" />
+                    ) : (
+                        <video src={zoom.src} className="max-w-full max-h-full object-contain rounded" muted loop playsInline autoPlay />
+                    )}
+                </div>,
+                document.body,
+            )}
         </div>
     );
 }
