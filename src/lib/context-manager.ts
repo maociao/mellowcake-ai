@@ -1,3 +1,4 @@
+import { sentPicturesAsText } from '@/lib/sent-pictures';
 import { characters, personas, chatMessages } from '@/lib/db/schema';
 import type { ChatMessage } from '@/services/llm-service';
 
@@ -102,7 +103,8 @@ export function formatTimeAgo(date: Date, now: Date = new Date()): string {
 }
 
 export function cleanMessageContent(content: string): string {
-    return (content || '')
+    // A picture the user sent stays in the text as a description of what it shows.
+    return sentPicturesAsText(content || '')
         .replace(/\[GENERATE_IMAGE:.*?\]/g, '') // generation tags
         .replace(/\[SEARCH:[^\]\n]*\]?/gi, '') // search requests
         .replace(/!\[.*?\]\(.*?\)/g, '') // markdown images

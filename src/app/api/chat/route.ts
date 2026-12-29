@@ -8,6 +8,9 @@ import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
 import { callReply } from '@/lib/call-speech';
+import fs from 'fs';
+import { llmService } from '@/services/llm-service';
+import { MAX_PICTURES_PER_MESSAGE, sentPictureFile, withPictures } from '@/lib/sent-pictures';
 
 export async function POST(request: NextRequest) {
     try {
@@ -20,7 +23,17 @@ export async function POST(request: NextRequest) {
         // Voice call: short spoken replies, no pictures.
         const callMode = body.callMode === true;
 
-        if (!sessionId || (!content && !passTurn)) {
+        // Pictures sent with the message: addresses returned by /api/chat/pictures.
+        const asked: unknown[] = Array.isArray(body.pictures) && !passTurn && !callMode ? body.pictures : [];
+        const pictures = CONFIG.OLLAMA_VISION_MODEL
+            ? asked.slice(0, MAX_PICTURES_PER_MESSAGE).filter((address): address is string => !!sentPictureFile(address))
+            : [];
+        if (asked.length > 0 && pictures.length === 0) {
+            return new NextResponse('The picture could not be found; attach it again', { status: 400 });
+        }
+        const text = typeof content === 'string' ? content : '';
+
+        if (!sessionId || (!text && pictures.length === 0 && !passTurn)) {
             return new NextResponse('Missing sessionId or content', { status: 400 });
         }
 
@@ -46,8 +59,10 @@ export async function POST(request: NextRequest) {
             session.personaId = persona.id;
         }
 
-        const userMsg = passTurn ? null : (await chatService.addMessage(sessionId, 'user', content, undefined, userName, callMode))[0];
-        const history = await chatService.getMessages(sessionId);
+        // Saved at once, pictures included, so nothing is lost if describing them fails or takes long.
+        const undescribed = pictures.map(address => ({ address, description: '' }));
+        let userMsg = passTurn ? null : (await chatService.addMessage(sessionId, 'user', withPictures(text, undescribed), undefined, userName, callMode))[0];
+        let history = await chatService.getMessages(sessionId);
         if (passTurn && history.length === 0) {
             return new NextResponse('Nothing to continue from', { status: 400 });
         }
@@ -59,6 +74,30 @@ export async function POST(request: NextRequest) {
 
         const generate = async (emit: (event: Record<string, unknown>) => void) => {
             if (userMsg) emit({ type: 'user', message: userMsg });
+
+            // The character cannot see pictures: a vision model writes down what each one shows,
+            // and that description is what goes into this prompt and every later one.
+            if (userMsg && pictures.length > 0) {
+                emit({ type: 'viewing', count: pictures.length });
+                const described: { address: string; description: string }[] = [];
+                for (const address of pictures) {
+                    let description = '';
+                    try {
+                        const started = Date.now();
+                        description = await llmService.describePicture(fs.readFileSync(sentPictureFile(address)!).toString('base64'), text);
+                        Logger.info(`[Chat API] Picture described in ${Date.now() - started} ms (${description.length} characters)`);
+                    } catch (error) {
+                        Logger.error('[Chat API] Could not describe a picture:', error);
+                    }
+                    described.push({ address, description });
+                }
+                const updated = await chatService.updateMessageContent(userMsg.id, withPictures(text, described));
+                if (updated?.[0]) {
+                    userMsg = updated[0];
+                    history = await chatService.getMessages(sessionId);
+                    emit({ type: 'user', message: userMsg });
+                }
+            }
 
             const built = await prepareContext({
                 mode: 'chat',

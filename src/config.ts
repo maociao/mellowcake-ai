@@ -40,6 +40,10 @@ export const CONFIG = {
     COMFY_FACE_WEIGHT: Number(process.env.COMFY_FACE_WEIGHT ?? 0.75),
     // Internet search for characters. Needs the SearXNG service from scripts/setup-searxng.sh.
     WEB_SEARCH: process.env.WEB_SEARCH === 'true',
+    // Pictures sent in a chat are described by this vision model; empty switches the feature off.
+    OLLAMA_VISION_MODEL: (process.env.OLLAMA_VISION_MODEL || '').trim(),
+    // The vision model runs on the CPU by default, so it does not push the chat model off the GPU.
+    VISION_ON_CPU: process.env.VISION_ON_CPU !== 'false',
     // With a Brave Search API key, Brave is asked first and SearXNG only when Brave fails.
     BRAVE_API_KEY: (process.env.BRAVE_API_KEY || '').trim(),
     SEARCH_URL: (process.env.SEARCH_URL || 'http://127.0.0.1:8890').replace(/\/+$/, ''),

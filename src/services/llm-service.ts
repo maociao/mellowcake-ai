@@ -1,3 +1,4 @@
+import { briefDescription } from '@/lib/sent-pictures';
 import { CONFIG } from '@/config';
 import { Logger } from '@/lib/logger';
 import { fetchWithTimeout, withTimeout, LIMITS, TimeoutError } from '@/lib/timeout';
@@ -180,6 +181,30 @@ export const llmService = {
             Logger.error('Error calling Ollama:', error);
             throw error;
         }
+    },
+
+    /**
+     * What a picture shows, in a few sentences, from the vision model. `note` is what the sender
+     * wrote with it, so the description covers what they are asking about.
+     */
+    async describePicture(imageBase64: string, note: string = ''): Promise<string> {
+        const asked = note.trim().slice(0, 300);
+        const response = await post('/api/chat', {
+            model: CONFIG.OLLAMA_VISION_MODEL,
+            stream: false,
+            // Short-lived: it is only needed while pictures are being sent.
+            keep_alive: '5m',
+            messages: [{
+                role: 'user',
+                content: 'Describe this picture factually in 3 to 5 sentences: the people (appearance, clothing, expression, pose), animals, objects, the setting, and any readable text, quoted exactly. '
+                    + 'Plain description only: no opinions about mood or atmosphere, no guesses about who the people are. Begin with the description itself, with no introduction.'
+                    + (asked ? ` For context only, the message sent with it was: "${asked}". Make sure the description covers what that refers to, but do not repeat or answer the message.` : ''),
+                images: [imageBase64],
+            }],
+            options: { num_ctx: 4096, num_predict: 180, temperature: 0.2, ...(CONFIG.VISION_ON_CPU ? { num_gpu: 0 } : {}) },
+        });
+        const data = await response.json();
+        return briefDescription(data.message?.content ?? '');
     },
 
     /**
