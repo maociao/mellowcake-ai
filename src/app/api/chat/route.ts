@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { reminderService } from '@/services/reminder-service';
 import { chatService } from '@/services/chat-service';
 import { characterService } from '@/services/character-service';
 import { personaService } from '@/services/persona-service';
@@ -144,9 +145,16 @@ export async function POST(request: NextRequest) {
             logger.endTimer('total');
             logger.flush();
 
-            emit({ type: 'done', userMessage: userMsg, assistantMessage: assistantMsg });
+            // A reminder asked for or promised in this turn goes into the character's ledger.
+            const reminderNotes = built.reminders && !callMode
+                ? await reminderService.fromChatTurn({
+                    userText: passTurn ? '' : text, reply: responseContent, model: selectedModel, messages: promptMessages, userName, charName: character.name,
+                    numCtx: built.numCtx, characterId: character.id, personaId: persona?.id || 0, messageId: assistantMsg.id,
+                })
+                : [];
+            emit({ type: 'done', userMessage: userMsg, assistantMessage: assistantMsg, reminderNotes });
             runMaintenance({ sessionId, character, persona, built });
-            return { userMessage: userMsg, assistantMessage: assistantMsg };
+            return { userMessage: userMsg, assistantMessage: assistantMsg, reminderNotes };
         };
 
         if (wantsStream) {

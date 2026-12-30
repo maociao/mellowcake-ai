@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { reminderService } from '@/services/reminder-service';
 import { chatService } from '@/services/chat-service';
 import { characterService } from '@/services/character-service';
 import { personaService } from '@/services/persona-service';
@@ -101,8 +102,14 @@ export async function POST(request: NextRequest) {
             logger.endTimer('total');
             logger.flush();
 
-            emit({ type: 'done', message: updatedMessages[0] });
-            return updatedMessages[0];
+            const reminderNotes = built.reminders
+                ? await reminderService.fromChatTurn({
+                    userText: [...history].reverse().find(m => m.role === 'user')?.content || '', reply: responseContent, model: selectedModel, messages: promptMessages,
+                    userName, charName: character.name, numCtx: built.numCtx, characterId: character.id, personaId: persona?.id || 0, messageId,
+                })
+                : [];
+            emit({ type: 'done', message: updatedMessages[0], reminderNotes });
+            return { ...updatedMessages[0], reminderNotes };
         };
 
         if (wantsStream) {

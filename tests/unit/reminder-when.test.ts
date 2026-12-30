@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest';
+import { mentionsReminder, parseWhen, plainStopRequest } from '@/lib/reminder-when';
+
+// Monday, January 4, 2027, 10:00 in the morning.
+const now = new Date(2027, 0, 4, 10, 0);
+const once = (day: number, hour: number, minute = 0) => ({ kind: 'once', at: new Date(2027, 0, day, hour, minute).toISOString() });
+const fixed = (days: number[], time: string) => ({ kind: 'fixed', days, time });
+
+describe('parseWhen', () => {
+    it('reads the formats the model is shown', () => {
+        expect(parseWhen('every weekday 07:30', now)).toEqual(fixed([1, 2, 3, 4, 5], '07:30'));
+        expect(parseWhen('every day 21:00', now)).toEqual(fixed([0, 1, 2, 3, 4, 5, 6], '21:00'));
+        expect(parseWhen('every mon,wed,fri 18:00', now)).toEqual(fixed([1, 3, 5], '18:00'));
+        expect(parseWhen('once 2027-01-07 15:00', now)).toEqual(once(7, 15));
+    });
+
+    it('copes with the ways a model drifts from them', () => {
+        expect(parseWhen('Every weekday at 7:30 AM', now)).toEqual(fixed([1, 2, 3, 4, 5], '07:30'));
+        expect(parseWhen('daily at 9pm', now)).toEqual(fixed([0, 1, 2, 3, 4, 5, 6], '21:00'));
+        expect(parseWhen('every Tuesday and Thursday at 6 pm', now)).toEqual(fixed([2, 4], '18:00'));
+        expect(parseWhen('weekends 10:00', now)).toEqual(fixed([0, 6], '10:00'));
+        expect(parseWhen('Mondays 8am', now)).toEqual(fixed([1], '08:00'));
+        expect(parseWhen('every morning at 7:00', now)).toEqual(fixed([0, 1, 2, 3, 4, 5, 6], '07:00'));
+        expect(parseWhen('tomorrow 9am', now)).toEqual(once(5, 9));
+        expect(parseWhen('today at 3:30pm', now)).toEqual(once(4, 15, 30));
+        expect(parseWhen('tonight 20:00', now)).toEqual(once(4, 20));
+        expect(parseWhen('Thursday 15:00', now)).toEqual(once(7, 15));
+        expect(parseWhen('monday 9:00', now)).toEqual(once(11, 9)); // this Monday's 9:00 has passed
+        expect(parseWhen('2027-01-07 at noon', now)).toEqual(once(7, 12));
+        expect(parseWhen('in 2 hours', now)).toEqual(once(4, 12));
+        expect(parseWhen('in 30 minutes', now)).toEqual(once(4, 10, 30));
+        expect(parseWhen('in an hour', now)).toEqual(once(4, 11));
+    });
+
+    it('refuses to guess', () => {
+        for (const vague of ['', 'later', 'soon', 'every weekday', 'tomorrow', 'every day 7', 'sometime next week', 'once 2027-02-30 10:00', 'every 25:00', 'once 2026-12-01 09:00', 'today 9:00', 'once 2029-01-01 09:00']) {
+            expect(parseWhen(vague, now), vague).toBeNull();
+        }
+    });
+});
+
+describe('plainStopRequest', () => {
+    it('finds what a plain request names', () => {
+        expect(plainStopRequest('Stop reminding me about the stretches, I have got that covered now.')).toBe('the stretches');
+        expect(plainStopRequest('Please cancel the stretching reminder.')).toBe('stretching');
+        expect(plainStopRequest('No more water reminders please.')).toBe('water');
+        expect(plainStopRequest('Ugh, do not remind me. Work was awful.')).toBeNull();
+        expect(plainStopRequest('Remind me to stop at the store at 5pm')).toBeNull();
+    });
+});
+
+describe('mentionsReminder', () => {
+    it('notices a request or a promise', () => {
+        expect(mentionsReminder('Remind me to do squats at 7:30', '')).toBe(true);
+        expect(mentionsReminder('Can you check in with me after the interview?', '')).toBe(true);
+        expect(mentionsReminder('text me in two hours', '')).toBe(true);
+        expect(mentionsReminder("Don't let me forget the vitamins", '')).toBe(true);
+        expect(mentionsReminder('stop reminding me about squats', '')).toBe(true);
+        expect(mentionsReminder('Dentist tomorrow, ugh.', "I'll check in on you afterwards.")).toBe(true);
+        expect(mentionsReminder('ok', "I'll text you at nine.")).toBe(true);
+    });
+
+    it('leaves ordinary talk alone', () => {
+        expect(mentionsReminder('I had such a long day at work.', 'Come here. Tell me about it.')).toBe(false);
+        expect(mentionsReminder('Do you remember what we talked about yesterday?', 'Of course I remember.')).toBe(false);
+    });
+});

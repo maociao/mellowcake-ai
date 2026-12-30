@@ -262,6 +262,8 @@ Setting it up:
 2. **For each character** that may write to you, open the character, go to the **Reminders** tab and switch on "*Name* can message me". Characters are silent until you do.
 3. **Add reminders** on that tab: what it is for, which days and what time (or a single date and time), and which persona it is for.
 
+Or ask in the chat. With the switch on, "remind me every weekday at 7:30 to do squats", "text me in two hours to make sure I ate" or "I have an interview Thursday at 2, check in afterwards" add a reminder, and "stop reminding me about the squats" pauses one. A character can also promise one herself ("I'll check in tomorrow at nine"). What happened is shown in a small note under the reply, with an **Undo**; nothing is ever set without that note. A reminder needs a day and a time: "remind me to call mum sometime" sets nothing and the note says so, whatever the character answered. Asking in a voice call does not set reminders.
+
 How it behaves:
 - When a reminder is due, the character writes a short message in the most recent chat with that persona, and every device that opted in gets a notification with a preview. Tapping it opens the chat.
 - The message has a **Done** button, in the chat and on the notification. The Reminders tab shows the recent history, and the character is told how you have been doing the next time it writes.
@@ -273,6 +275,7 @@ Things to know:
 - Notifications travel through the browser maker's push service (Google for Chrome, Mozilla for Firefox). The content is encrypted between your server and your device. `PUSH_CONTACT` is the contact address the standard requires the server to send along; the default is a placeholder.
 - The preview is visible on the lock screen.
 - Times follow the clock of the computer running the app.
+- Reminders asked for in a chat are worked out by the chat model in a second, short step after the reply (about one to two seconds, only on turns that mention reminding, checking in or texting). It can misread a request: check the note, and use Undo or the Reminders tab when it is wrong. A character has at most 25 running reminders per persona.
 - The signing keys for notifications are created on first use and kept in the database (`settings` table). Restoring an older database, or deleting them, means each device has to press Turn on again.
 
 ## Running the Application
