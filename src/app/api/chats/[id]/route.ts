@@ -17,7 +17,7 @@ export async function GET(
         const messages = await chatService.getMessages(id);
 
         // Which of the messages are reminders, and whether each was marked done.
-        return NextResponse.json({ session, messages, reminderRuns: await reminderService.runsForSession(id) });
+        return NextResponse.json({ session, messages, reminderRuns: await reminderService.runsForSession(id), reminderNotes: await reminderService.notesForSession(id) });
     } catch (error) {
         Logger.error('Error fetching chat:', error);
         return new NextResponse('Internal Server Error', { status: 500 });

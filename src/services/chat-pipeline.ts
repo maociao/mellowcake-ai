@@ -1,4 +1,5 @@
 import { chatService } from './chat-service';
+import { keptReminders } from './reminder-prompt';
 import { llmService, getContextLimit, warmModel, isModelLoaded, type ChatMessage, type GenerationStats } from './llm-service';
 import { characterService } from './character-service';
 import { memoryService } from './memory-service';
@@ -56,6 +57,8 @@ export interface PreparedContext extends BuildContextResult {
     passFallbackMessages: ChatMessage[] | null;
     /** The search instruction is in the prompt, so a [SEARCH: ...] tag in the reply is acted on. */
     webSearch: boolean;
+    /** The character keeps reminders, so a turn that mentions one is checked (reminderService.detect). */
+    reminders: boolean;
     userName: string;
     selfName: string;
     numPredict: number;
@@ -157,6 +160,11 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         ? excerptService.search(character.id, focus.content, session.id, session.contextStartMessageId ?? history[0]?.id ?? null)
         : [];
 
+    // A character that may write to the user can also set reminders when asked in a chat.
+    const reminderTool = CONFIG.REMINDERS && mode === 'chat' && !input.callMode && !input.reachOut && character.canReachOut
+        ? { kept: await keptReminders(character.id, persona?.id || 0) }
+        : undefined;
+
     noteChatActivity();
     const numCtx = await getContextLimit(input.model);
 
@@ -177,6 +185,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         excerpts,
         lastSeenGap,
         reachOut: input.reachOut,
+        reminderTool,
         responseStyle: (session.responseStyle as 'short' | 'long') || 'long',
         numCtx,
         numPredict: input.numPredict,
@@ -205,6 +214,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
     return {
         ...built, numCtx, linkedCharacter, memoryCount: memories.length, passFallbackMessages,
         webSearch: buildInput.webSearch === true,
+        reminders: !!reminderTool,
         userName: persona?.name || 'User',
         selfName: character.name,
         numPredict: input.numPredict,

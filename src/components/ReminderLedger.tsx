@@ -183,7 +183,7 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                                     <div className="text-sm text-white break-words">{r.text}</div>
                                     <div className="text-xs text-gray-400 mt-0.5">
                                         {r.when} · for {personaName(r.personaId)}
-                                        {r.createdBy === 'character' && ` · added by ${name}`}
+                                        {r.createdBy === 'chat' && ' · set in a chat'}
                                     </div>
                                     <div className="text-xs text-gray-400 mt-0.5">
                                         {!r.enabled ? 'Paused' : r.nextDueAt ? `Next: ${shortWhen(r.nextDueAt)}` : 'Finished'}

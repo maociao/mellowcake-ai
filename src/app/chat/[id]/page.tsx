@@ -108,6 +108,31 @@ export default function ChatPage() {
         if (Array.isArray(list)) for (const run of list) if (run?.messageId) byMessage[run.messageId] = { runId: run.runId, text: run.text, doneAt: run.doneAt ?? null };
         setReminderRuns(byMessage);
     };
+    // What a reply did to the character's reminders (set one, paused one), by message id.
+    type ReminderNote = { messageId: number; action: 'set' | 'stopped' | 'untimed' | 'unclear' | 'full'; reminderId?: number; text: string; when: string };
+    const [reminderNotes, setReminderNotes] = useState<Record<number, ReminderNote[]>>({});
+    const takeReminderNotes = (list: unknown, replace: boolean) => {
+        setReminderNotes(prev => {
+            const next: Record<number, ReminderNote[]> = replace ? {} : { ...prev };
+            const touched = new Set<number>();
+            if (Array.isArray(list)) for (const note of list as ReminderNote[]) {
+                if (!note?.messageId) continue;
+                if (!touched.has(note.messageId)) { next[note.messageId] = []; touched.add(note.messageId); }
+                next[note.messageId].push(note);
+            }
+            return next;
+        });
+    };
+    const undoReminderNote = async (note: ReminderNote) => {
+        if (!note.reminderId) return;
+        try {
+            const res = note.action === 'set'
+                ? await fetch(`/api/reminders/${note.reminderId}`, { method: 'DELETE' })
+                : await fetch(`/api/reminders/${note.reminderId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+            if (!res.ok) return;
+            setReminderNotes(prev => ({ ...prev, [note.messageId]: (prev[note.messageId] || []).filter(other => other !== note) }));
+        } catch { /* the note stays, so it can be tried again */ }
+    };
     const [input, setInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     // isLoading only changes on the next render; this stops a second tap that lands before it.
@@ -376,6 +401,7 @@ export default function ChatPage() {
                 const data = await res.json();
                 setMessages(data.messages);
                 takeReminderRuns(data.reminderRuns);
+                takeReminderNotes(data.reminderNotes, true);
                 if (data.session.personaId) {
                     setSelectedPersonaId(data.session.personaId);
                 }
@@ -806,6 +832,7 @@ export default function ChatPage() {
             if (sessionRef.current !== sessionId) return null;
             setMessages(data.messages);
             takeReminderRuns(data.reminderRuns);
+            takeReminderNotes(data.reminderNotes, true);
             return data.messages;
         } catch {
             return null;
@@ -912,6 +939,7 @@ export default function ChatPage() {
                         if (visible) setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, content: visible } : m)));
                     });
                     updatedMsg = done.message;
+                    takeReminderNotes(done.reminderNotes, false);
                 } catch (streamError) {
                     // Put the previous text back if generation failed half way
                     if (original) setMessages(prev => prev.map(m => (m.id === messageId ? original : m)));
@@ -1121,6 +1149,7 @@ export default function ChatPage() {
                 }
             });
             const assistantMsg = done.assistantMessage;
+            takeReminderNotes(done.reminderNotes, false);
 
             // Swap the streaming placeholder for the saved message (trimmed, with its ID)
             setMessages(prev => [...prev.filter(m => !m.streaming), assistantMsg]);
@@ -2397,6 +2426,21 @@ export default function ChatPage() {
                                         </div>
                                     );
                                 })()}
+
+                                {(msg.id ? reminderNotes[msg.id] || [] : []).map((note, i) => (
+                                    <div key={`note-${i}`} className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/60">
+                                        <span className="min-w-0 break-words">
+                                            {note.action === 'set' && <>{character.name.trim()} set a reminder: <span className="text-white/80">{note.text}</span>, {note.when}</>}
+                                            {note.action === 'stopped' && <>{character.name.trim()} paused the reminder: <span className="text-white/80">{note.text}</span></>}
+                                            {note.action === 'unclear' && <>{character.name.trim()} meant to change a reminder (“{note.text}”) but it was not clear enough to act on. Nothing was changed; you can do it on the Reminders tab.</>}
+                                            {note.action === 'untimed' && <>No reminder was set for “{note.text}”: it needs a day and a time. Say when, or add it on the Reminders tab.</>}
+                                            {note.action === 'full' && <>The reminder “{note.text}” was not added: the list is full.</>}
+                                        </span>
+                                        {(note.action === 'set' || note.action === 'stopped') && (
+                                            <button type="button" onClick={() => undoReminderNote(note)} className="px-2 py-0.5 rounded-full border border-white/30 hover:border-white text-white/80">Undo</button>
+                                        )}
+                                    </div>
+                                ))}
 
                                 {msg.viaCall && (
                                     <div className="mt-1 flex items-center gap-1 text-[10px] text-white/60" title="Said during a voice call">

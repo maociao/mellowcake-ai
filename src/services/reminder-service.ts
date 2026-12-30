@@ -1,18 +1,46 @@
-import { and, desc, eq, inArray, isNotNull, lte } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, lte, or } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { characters, chatSessions, reminderRuns, reminders } from '@/lib/db/schema';
 import { CONFIG } from '@/config';
 import { Logger } from '@/lib/logger';
 import { getSetting, setSetting } from '@/lib/app-settings';
-import { DEFAULT_QUIET_HOURS, describeSchedule, inQuietHours, nextDue, validTime, type QuietHours, type Schedule } from '@/lib/reminder-schedule';
+import { DEFAULT_QUIET_HOURS, MAX_REMINDER_TEXT, describeSchedule, inQuietHours, nextDue, validTime, type QuietHours, type Schedule } from '@/lib/reminder-schedule';
+import { mentionsReminder, parseWhen, plainStopRequest } from '@/lib/reminder-when';
+import { scheduleOf } from './reminder-prompt';
 import { characterService } from './character-service';
 import { personaService } from './persona-service';
 import { chatService } from './chat-service';
-import { llmService } from './llm-service';
+import { llmService, type ChatMessage } from './llm-service';
 import { pushService } from './push-service';
-import { chatBusy, finalizeResponse, noteChatActivity, prepareContext, resolveLorebookNames } from './chat-pipeline';
+import { chatBusy, finalizeResponse, fitToWindow, noteChatActivity, prepareContext, resolveLorebookNames } from './chat-pipeline';
 
 type ReminderRow = typeof reminders.$inferSelect;
+
+/** Something a reply did to the ledger, shown under that reply. */
+export type ChatNote = {
+    /** set: a reminder was added. stopped: one was paused. untimed: asked for without a time, so not set. unclear: could not be acted on. full: the ledger is full. */
+    action: 'set' | 'stopped' | 'untimed' | 'unclear' | 'full';
+    reminderId?: number;
+    text: string;
+    when: string;
+};
+
+/** What a chat turn agreed on, as the model reported it. */
+export type Found = { set: { when: string; what: string }[]; untimed: string[]; stop: string[] };
+
+const FOUND_SCHEMA = {
+    type: 'object',
+    properties: {
+        set: { type: 'array', items: { type: 'object', properties: { when: { type: 'string' }, what: { type: 'string' } }, required: ['when', 'what'] } },
+        untimed: { type: 'array', items: { type: 'string' } },
+        stop: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['set', 'untimed', 'stop'],
+};
+
+const MAX_PER_REPLY = 3;
+/** A runaway model must not fill the ledger. */
+const MAX_PER_PERSONA = 25;
 
 /** Nothing is sent while a chat request arrived within this time: the user is in a conversation. */
 const CHAT_QUIET_MS = 90_000;
@@ -25,14 +53,6 @@ const TICK_MS = 60_000;
 // One scheduler per process, also across hot reloads and route bundles.
 const state: { running: boolean; timer: ReturnType<typeof setInterval> | null } =
     ((globalThis as Record<string, unknown>).__mellowcakeReminders ??= { running: false, timer: null }) as never;
-
-export function scheduleOf(row: Pick<ReminderRow, 'kind' | 'days' | 'time' | 'at'>): Schedule | null {
-    if (row.kind === 'once') return row.at ? { kind: 'once', at: row.at } : null;
-    let days: number[] = [];
-    try { days = JSON.parse(row.days || '[]'); } catch { /* treated as no days */ }
-    if (!validTime(row.time) || !Array.isArray(days) || days.length === 0) return null;
-    return { kind: 'fixed', days, time: row.time };
-}
 
 const clock = (date: Date) => date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
@@ -108,7 +128,7 @@ export const reminderService = {
         return (await db.select().from(reminders).where(eq(reminders.id, id)))[0] || null;
     },
 
-    async create(data: { characterId: number; personaId: number; text: string; schedule: Schedule; createdBy?: 'user' | 'character' }, now = new Date()) {
+    async create(data: { characterId: number; personaId: number; text: string; schedule: Schedule; createdBy?: 'user' | 'chat'; sourceMessageId?: number }, now = new Date()) {
         const { schedule } = data;
         const [row] = await db.insert(reminders).values({
             characterId: data.characterId,
@@ -119,6 +139,7 @@ export const reminderService = {
             time: schedule.kind === 'fixed' ? schedule.time : null,
             at: schedule.kind === 'once' ? schedule.at : null,
             createdBy: data.createdBy || 'user',
+            sourceMessageId: data.sourceMessageId ?? null,
             nextDueAt: nextDue(schedule, now)?.toISOString() ?? null,
         }).returning();
         return row;
@@ -138,6 +159,7 @@ export const reminderService = {
             time: schedule?.kind === 'fixed' ? schedule.time : null,
             at: schedule?.kind === 'once' ? schedule.at : null,
             enabled,
+            stoppedMessageId: enabled ? null : row.stoppedMessageId,
             nextDueAt: schedule && enabled ? nextDue(schedule, now)?.toISOString() ?? null : null,
         }).where(eq(reminders.id, id)).returning();
         return updated;
@@ -161,6 +183,137 @@ export const reminderService = {
     async markDone(runId: number, done: boolean) {
         const [run] = await db.update(reminderRuns).set({ doneAt: done ? new Date().toISOString() : null }).where(eq(reminderRuns.id, runId)).returning();
         return run || null;
+    },
+
+    /**
+     * Asks the chat model, right after a reply, whether a reminder was agreed in that turn.
+     * The question is added to the very prompt the reply came from, so the model still has the
+     * conversation (and the date) in view and only the few new lines cost time. The answer has
+     * to follow a fixed JSON shape, which the model keeps to far better than to a tag it is
+     * supposed to slip into a reply written in character.
+     */
+    async detect(args: { model: string; messages: ChatMessage[]; reply: string; userName: string; charName: string; numCtx: number }, now = new Date()): Promise<Found> {
+        const { userName, charName } = args;
+        const today = now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+        const question = `[Out of the story. Answer as a careful assistant, not as ${charName}.]
+Look only at ${userName}'s last message and ${charName}'s reply to it, just above. Decide whether a reminder was agreed in them.
+"set": each reminder that ${userName} asked for, or that ${charName} promised, in those two messages, with a time that one of them actually named there. Never choose a time yourself. "After the interview at 2 pm" may be worked out as an hour later, 15:00; picking a time nobody mentioned is not allowed.
+  "when" is one of these forms, in 24-hour time: "every day 07:30", "every weekday 07:30", "every mon,wed,fri 18:00", "today 15:00", "tomorrow 15:00", "thursday 14:30", "in 2 hours", "in 30 minutes".
+  "what" is a few words telling ${userName} what it is about, such as "do your squats".
+"untimed": what ${userName} asked to be reminded of without naming any time, a few words each. These are not set.
+"stop": each reminder from the list of reminders ${charName} keeps that ${userName}'s last message asks to stop, cancel or drop, in the words of that list. It counts even if ${charName} hesitated, teased, or said they would still check in.
+Leave a list empty when it does not apply. A reminder that was only talked about, or is already on the list, goes in no list.
+It is now ${today}, ${clock(now)}.
+Answer with JSON only.`;
+        const messages = fitToWindow([...args.messages, { role: 'assistant', content: args.reply }, { role: 'user', content: question }], args.numCtx, 200);
+        const raw = await llmService.chat(args.model, messages, { temperature: 0, num_predict: 220, num_ctx: args.numCtx, format: FOUND_SCHEMA });
+        try {
+            const data = JSON.parse(raw);
+            const text = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
+            return {
+                set: (Array.isArray(data.set) ? data.set : []).map((item: { when?: unknown; what?: unknown }) => ({ when: text(item?.when), what: text(item?.what) }))
+                    .filter((item: { when: string; what: string }) => item.when && item.what).slice(0, MAX_PER_REPLY),
+                untimed: (Array.isArray(data.untimed) ? data.untimed : []).map(text).filter(Boolean).slice(0, MAX_PER_REPLY),
+                // The model may quote a line of the list whole: "Do your squats (every weekday at 7:30 AM)".
+                stop: (Array.isArray(data.stop) ? data.stop : []).map(text).map((line: string) => line.replace(/\s*\([^)]*\)\s*$/, '')).filter(Boolean).slice(0, MAX_PER_REPLY),
+            };
+        } catch {
+            Logger.warn('[Reminders] The answer about reminders in a chat turn could not be read; nothing was set.');
+            return { set: [], untimed: [], stop: [] };
+        }
+    },
+
+    /**
+     * Writes what was agreed in a chat turn to the ledger and returns a note for each thing
+     * that happened (shown under the reply). A "when" that cannot be read sets nothing: the
+     * note says so instead of guessing.
+     */
+    async apply(found: Found, context: { characterId: number; personaId: number; messageId: number }, now = new Date()): Promise<ChatNote[]> {
+        const notes: ChatNote[] = [];
+        if (found.set.length === 0 && found.stop.length === 0 && found.untimed.length === 0) return notes;
+        const mine = (await db.select().from(reminders).where(eq(reminders.characterId, context.characterId)))
+            .filter(row => row.personaId === context.personaId);
+        const plain = (value: string) => value.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
+        const words = (value: string) => new Set((plain(value).match(/[a-z0-9]{3,}/g) || []).filter(word => !['your', 'the', 'and', 'for', 'you', 'reminder', 'reminders'].includes(word)));
+
+        for (const item of found.set) {
+            const text = item.what.slice(0, MAX_REMINDER_TEXT).trim();
+            const schedule = parseWhen(item.when, now);
+            if (!text || !schedule) {
+                notes.push({ action: 'unclear', text: text || item.when, when: item.when });
+                continue;
+            }
+            const when = describeSchedule(schedule);
+            // Asked twice, or a regenerated reply: the reminder is already there.
+            if (mine.some(row => row.enabled && plain(row.text) === plain(text) && JSON.stringify(scheduleOf(row)) === JSON.stringify(schedule))) continue;
+            if (mine.filter(row => row.enabled).length + notes.filter(note => note.action === 'set').length >= MAX_PER_PERSONA) {
+                notes.push({ action: 'full', text, when });
+                continue;
+            }
+            const row = await this.create({ characterId: context.characterId, personaId: context.personaId, text, schedule, createdBy: 'chat', sourceMessageId: context.messageId }, now);
+            notes.push({ action: 'set', reminderId: row.id, text, when });
+        }
+
+        // Asked for without a time: nothing is set, and the user is told so, whatever the character claimed.
+        if (found.set.length === 0) {
+            for (const what of found.untimed) {
+                if (mine.some(row => plain(row.text) === plain(what))) continue;
+                notes.push({ action: 'untimed', text: what.slice(0, MAX_REMINDER_TEXT), when: '' });
+            }
+        }
+
+        for (const what of found.stop) {
+            const wanted = words(what);
+            const matches = mine.filter(row => row.enabled && (row.kind !== 'once' || row.nextDueAt) && [...wanted].some(word => words(row.text).has(word)));
+            // Only when it is clear which one is meant; pausing the wrong reminder is worse than pausing none.
+            if (matches.length !== 1) {
+                if (mine.some(row => row.enabled)) notes.push({ action: 'unclear', text: what, when: '' });
+                continue;
+            }
+            const [row] = matches;
+            await db.update(reminders).set({ enabled: false, nextDueAt: null, stoppedMessageId: context.messageId }).where(eq(reminders.id, row.id));
+            row.enabled = false;
+            const schedule = scheduleOf(row);
+            notes.push({ action: 'stopped', reminderId: row.id, text: row.text, when: schedule ? describeSchedule(schedule) : '' });
+        }
+        return notes;
+    },
+
+    /**
+     * For the chat routes: checks a finished turn for reminders and acts on them. Never throws;
+     * a turn must not fail because of this.
+     */
+    async fromChatTurn(args: { userText: string; reply: string; model: string; messages: ChatMessage[]; userName: string; charName: string; numCtx: number; characterId: number; personaId: number; messageId: number }): Promise<(ChatNote & { messageId: number })[]> {
+        if (!mentionsReminder(args.userText, args.reply)) return [];
+        try {
+            const found = await this.detect(args);
+            // Only what this message asked for: the model sometimes reports a request from an earlier turn.
+            const said = args.userText.toLowerCase();
+            found.untimed = found.untimed.filter(what => (what.toLowerCase().match(/[a-z0-9]{3,}/g) || []).some(word => said.includes(word)));
+            const asked = plainStopRequest(args.userText);
+            if (asked && found.stop.length === 0) found.stop.push(asked);
+            const notes = await this.apply(found, args);
+            if (notes.length > 0) Logger.info(`[Reminders] Chat turn in message ${args.messageId}: ${notes.map(note => `${note.action} "${note.text}"`).join(', ')}`);
+            return notes.map(note => ({ ...note, messageId: args.messageId }));
+        } catch (error) {
+            Logger.warn('[Reminders] Checking a chat turn for reminders failed:', error);
+            return [];
+        }
+    },
+
+    /** The notes to show under the messages of a chat: reminders set or paused there that still stand. */
+    async notesForSession(sessionId: number): Promise<(ChatNote & { messageId: number })[]> {
+        const ids = (await chatService.getMessages(sessionId)).map(message => message.id);
+        if (ids.length === 0) return [];
+        const rows = await db.select().from(reminders).where(or(inArray(reminders.sourceMessageId, ids), inArray(reminders.stoppedMessageId, ids)));
+        const notes: (ChatNote & { messageId: number })[] = [];
+        for (const row of rows) {
+            const schedule = scheduleOf(row);
+            const when = schedule ? describeSchedule(schedule) : '';
+            if (row.sourceMessageId && ids.includes(row.sourceMessageId)) notes.push({ messageId: row.sourceMessageId, action: 'set', reminderId: row.id, text: row.text, when });
+            if (!row.enabled && row.stoppedMessageId && ids.includes(row.stoppedMessageId)) notes.push({ messageId: row.stoppedMessageId, action: 'stopped', reminderId: row.id, text: row.text, when });
+        }
+        return notes;
     },
 
     /** The reminder messages in a chat, so the page can show what each was for and a Done button. */

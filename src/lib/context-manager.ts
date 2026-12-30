@@ -46,6 +46,8 @@ export interface BuildContextInput {
     passStyle?: 'continue' | 'nudge';
     /** The character writes unprompted (a reminder): why, and how the message should read. */
     reachOut?: string;
+    /** The character may set reminders in this chat; the ones it keeps for this persona, described. */
+    reminderTool?: { kept: string[] };
     /** Voice call: replies are spoken aloud, so they must be short and contain speech only. */
     callMode?: boolean;
     /** The character may ask for an internet search by writing a [SEARCH: ...] tag. */
@@ -141,6 +143,14 @@ You can look things up on the internet. Do it when ${userName} asks you to searc
 To search, reply with ONLY this tag and nothing else:
 [SEARCH: <short search query>]
 You then receive the results and answer ${userName} in your own voice. Do not search for things you already know, for anything about yourself, your relationship or this story, or for small talk. Never pretend to have searched, and never make up results.`;
+
+/**
+ * Tells the character it has reminders, and which. It is not asked to do anything to set one:
+ * the server works that out from the conversation afterwards (reminderService.detect).
+ */
+const reminderToolInstruction = (userName: string, charName: string, kept: string[]) => `[Reminders]
+${charName} can keep reminders for ${userName} and message ${userName} when one is due: on a schedule ("every weekday at 7:30") or once ("tomorrow at 3 pm"). When ${userName} asks for one and gives a time, ${charName} simply agrees in their own words and it is set up automatically; the same goes for stopping one. A reminder needs a day and a time: if ${userName} gives none, ${charName} asks for it.
+${kept.length > 0 ? `Reminders ${charName} keeps for ${userName} now:\n${kept.map(line => `- ${line}`).join('\n')}` : `${charName} keeps no reminders for ${userName} yet.`}`;
 
 function describe(name: string, c: DBCharacter, replace: (t: string) => string): string {
     const parts: string[] = [];
@@ -250,6 +260,8 @@ export const contextManager = {
         // No pictures in a call, nor with a message the character sends unprompted.
         if (mode === 'chat' && !input.callMode && !input.reachOut) sys.push(`\n${IMAGE_GEN_INSTRUCTION}`);
         if (mode === 'chat' && input.webSearch) sys.push(`\n${webSearchInstruction(userName)}`);
+        const remindersOn = mode === 'chat' && !!input.reminderTool && !input.callMode && !input.reachOut;
+        if (remindersOn) sys.push(`\n${reminderToolInstruction(userName, charName, input.reminderTool!.kept)}`);
 
         const summary = (input.summary || '').trim();
         if (summary) {

@@ -198,8 +198,11 @@ export const reminders = sqliteTable('reminders', {
     time: text('time'), // fixed: "HH:MM", server local time
     at: text('at'), // once: ISO date-time
     enabled: integer('enabled', { mode: 'boolean' }).default(true),
-    createdBy: text('created_by').default('user').notNull(), // 'user' | 'character'
+    createdBy: text('created_by').default('user').notNull(), // 'user' (on the Reminders tab) | 'chat' (by a tag in a reply)
     nextDueAt: text('next_due_at'), // ISO; null when there is nothing left to send
+    // Set in a chat: the reply that created it, and the reply that paused it (for the note and its undo).
+    sourceMessageId: integer('source_message_id'),
+    stoppedMessageId: integer('stopped_message_id'),
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 });
 

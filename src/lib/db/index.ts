@@ -101,6 +101,8 @@ function ensureSchema() {
             created_at text DEFAULT CURRENT_TIMESTAMP
         );
     `);
+    addColumn('reminders', 'source_message_id', 'integer');
+    addColumn('reminders', 'stopped_message_id', 'integer');
     addColumn('character_looks', 'outfit', 'text');
     addColumn('character_looks', 'scene', 'text');
     addColumn('character_looks', 'pose', 'text');

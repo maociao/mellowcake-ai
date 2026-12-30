@@ -1,0 +1,194 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { db } from '@/lib/db';
+import { chatMessages, chatSessions, personas, reminders } from '@/lib/db/schema';
+import { POST as chat } from '@/app/api/chat/route';
+import { GET as getChat } from '@/app/api/chats/[id]/route';
+import { DELETE as deleteReminder, PUT as updateReminder } from '@/app/api/reminders/[id]/route';
+import { llmService } from '@/services/llm-service';
+import { reminderService } from '@/services/reminder-service';
+import { addCharacter, params, request } from '../helpers/fixtures';
+
+// Monday, January 4, 2027, 10:00.
+const now = new Date(2027, 0, 4, 10, 0);
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+async function newChat(canReachOut = true) {
+    const character = await addCharacter('Zoe', { description: 'd', personality: 'p', canReachOut });
+    const [persona] = await db.insert(personas).values({ name: 'Matt' } as typeof personas.$inferInsert).returning();
+    const [session] = await db.insert(chatSessions).values({ characterId: character.id, personaId: persona.id }).returning();
+    return { character, persona, session };
+}
+
+/**
+ * The chat model writes `reply`; asked afterwards what was agreed, it answers `found`.
+ * Returns the prompts of the replies and the questions it was asked.
+ */
+function chatModel(reply: string, found: { set?: { when: string; what: string }[]; untimed?: string[]; stop?: string[] } = {}) {
+    const prompts: string[] = [];
+    const questions: string[] = [];
+    vi.spyOn(llmService, 'chatStream').mockImplementation(async function* (_model, messages) {
+        prompts.push(messages.map(m => m.content).join('\n'));
+        yield reply;
+    });
+    vi.spyOn(llmService, 'chat').mockImplementation(async (_model, messages) => {
+        questions.push(messages.map(m => m.content).join('\n'));
+        return JSON.stringify({ set: [], untimed: [], stop: [], ...found });
+    });
+    return { prompts, questions };
+}
+
+const say = async (sessionId: number, personaId: number, content: string) =>
+    (await chat(request('/api/chat', 'POST', { sessionId, personaId, content, stream: false }))).json();
+const ledger = (characterId: number) => db.select().from(reminders).where(eq(reminders.characterId, characterId));
+
+describe('setting a reminder by asking in a chat', () => {
+    it('adds it to the ledger and notes it under the message', async () => {
+        const { character, persona, session } = await newChat();
+        const { prompts } = chatModel('Consider it done.', { set: [{ when: 'every weekday 07:30', what: 'do your squats' }] });
+
+        const data = await say(session.id, persona.id, 'Remind me to do squats every weekday morning at 7:30');
+
+        expect(prompts[0]).toContain('[Reminders]');
+        expect(prompts[0]).toContain('Zoe keeps no reminders for Matt yet.');
+        expect(data.assistantMessage.content).toBe('Consider it done.');
+
+        const [row] = await ledger(character.id);
+        expect(row).toMatchObject({ personaId: persona.id, kind: 'fixed', text: 'do your squats', days: '[1,2,3,4,5]', time: '07:30', createdBy: 'chat', enabled: true, sourceMessageId: data.assistantMessage.id });
+        expect(new Date(row.nextDueAt!)).toEqual(new Date(2027, 0, 5, 7, 30));
+        const note = { messageId: data.assistantMessage.id, action: 'set', reminderId: row.id, text: 'do your squats', when: 'every weekday at 7:30 AM' };
+        expect(data.reminderNotes).toEqual([note]);
+
+        // The note is still there when the chat is opened again, and the next prompt lists the reminder.
+        expect((await (await getChat(request(`/api/chats/${session.id}`), params(session.id))).json()).reminderNotes).toEqual([note]);
+        const later = chatModel('Yes, squats.');
+        await say(session.id, persona.id, 'What do you remind me of?');
+        expect(later.prompts.at(-1)).toContain('- do your squats (every weekday at 7:30 AM)');
+
+        // Undo is deleting it.
+        await deleteReminder(request(`/api/reminders/${row.id}`, 'DELETE'), params(row.id));
+        expect((await (await getChat(request(`/api/chats/${session.id}`), params(session.id))).json()).reminderNotes).toEqual([]);
+    });
+
+    it('sets a one-off from a relative time', async () => {
+        const { character, persona, session } = await newChat();
+        chatModel('I will check in and ask you how it went.', { set: [{ when: 'tomorrow 3pm', what: 'ask how the dentist went' }] });
+        const data = await say(session.id, persona.id, 'Dentist tomorrow at 2, ugh.');
+        const [row] = await ledger(character.id);
+        expect(row).toMatchObject({ kind: 'once', text: 'ask how the dentist went' });
+        expect(new Date(row.at!)).toEqual(new Date(2027, 0, 5, 15, 0));
+        expect(data.reminderNotes[0].action).toBe('set');
+    });
+
+    it('sets nothing when no time was given, and says so', async () => {
+        const { character, persona, session } = await newChat();
+        chatModel('Sure, I will remind you!', { untimed: ['call mum'] });
+        const data = await say(session.id, persona.id, 'Remind me to call mum.');
+        expect(await ledger(character.id)).toEqual([]);
+        expect(data.reminderNotes).toEqual([{ messageId: data.assistantMessage.id, action: 'untimed', text: 'call mum', when: '' }]);
+    });
+
+    it('ignores a request without a time that this message did not make', async () => {
+        const { persona, session } = await newChat();
+        chatModel('Fine, I will stop.', { untimed: ['call mum'] });
+        const data = await say(session.id, persona.id, 'Stop reminding me about that.');
+        expect(data.reminderNotes).toEqual([]);
+    });
+
+    it('sets nothing when the time cannot be read, and says so', async () => {
+        const { character, persona, session } = await newChat();
+        chatModel('Sure!', { set: [{ when: 'sometime soon', what: 'call mum' }] });
+        const data = await say(session.id, persona.id, 'Remind me to call mum soon.');
+        expect(await ledger(character.id)).toEqual([]);
+        expect(data.reminderNotes).toEqual([{ messageId: data.assistantMessage.id, action: 'unclear', text: 'call mum', when: 'sometime soon' }]);
+    });
+
+    it('does not add the same reminder twice', async () => {
+        const { character, persona, session } = await newChat();
+        chatModel('Done.', { set: [{ when: 'every day 21:00', what: 'Take your vitamins' }] });
+        await say(session.id, persona.id, 'Remind me to take vitamins at 9pm daily');
+        chatModel('Already on it.', { set: [{ when: 'daily at 9pm', what: 'take your vitamins!' }] });
+        const data = await say(session.id, persona.id, 'You will remind me about the vitamins, right?');
+        expect(await ledger(character.id)).toHaveLength(1);
+        expect(data.reminderNotes).toEqual([]);
+    });
+
+    it('is not offered, and not acted on, for a character that may not write first', async () => {
+        const { character, persona, session } = await newChat(false);
+        const { prompts, questions } = chatModel('Ok.', { set: [{ when: 'every day 07:30', what: 'squats' }] });
+        await say(session.id, persona.id, 'Remind me to do squats at 7:30');
+        expect(prompts[0]).not.toContain('[Reminders]');
+        expect(questions).toEqual([]);
+        expect(await ledger(character.id)).toEqual([]);
+    });
+
+    it('is not offered during a call', async () => {
+        const { persona, session } = await newChat();
+        const { prompts, questions } = chatModel('Sure.', { set: [{ when: 'every day 07:30', what: 'squats' }] });
+        await (await chat(request('/api/chat', 'POST', { sessionId: session.id, personaId: persona.id, content: 'Remind me at 7:30', callMode: true, stream: false }))).json();
+        expect(prompts[0]).not.toContain('[Reminders]');
+        expect(questions).toEqual([]);
+    });
+});
+
+describe('stopping a reminder by asking in a chat', () => {
+    it('pauses the one that is meant, and undo resumes it', async () => {
+        const { character, persona, session } = await newChat();
+        const squats = await reminderService.create({ characterId: character.id, personaId: persona.id, text: 'Do your squats', schedule: { kind: 'fixed', days: [1, 2, 3, 4, 5], time: '07:30' } });
+        await reminderService.create({ characterId: character.id, personaId: persona.id, text: 'Take your vitamins', schedule: { kind: 'fixed', days: [0, 1, 2, 3, 4, 5, 6], time: '21:00' } });
+        chatModel('Alright, no more squat reminders.', { stop: ['Do your squats (every weekday at 7:30 AM)'] });
+
+        const data = await say(session.id, persona.id, 'Stop reminding me about squats.');
+
+        expect(data.reminderNotes).toEqual([{ messageId: data.assistantMessage.id, action: 'stopped', reminderId: squats.id, text: 'Do your squats', when: 'every weekday at 7:30 AM' }]);
+        expect(await reminderService.get(squats.id)).toMatchObject({ enabled: false, nextDueAt: null, stoppedMessageId: data.assistantMessage.id });
+        expect((await ledger(character.id)).filter(row => row.enabled)).toHaveLength(1);
+
+        await updateReminder(request(`/api/reminders/${squats.id}`, 'PUT', { enabled: true }), params(squats.id));
+        expect(await reminderService.get(squats.id)).toMatchObject({ enabled: true, stoppedMessageId: null });
+        expect((await (await getChat(request(`/api/chats/${session.id}`), params(session.id))).json()).reminderNotes).toEqual([]);
+    });
+
+    it('acts on a plain request even when the model does not report it', async () => {
+        const { character, persona, session } = await newChat();
+        const squats = await reminderService.create({ characterId: character.id, personaId: persona.id, text: 'Do your squats', schedule: { kind: 'fixed', days: [1, 2, 3, 4, 5], time: '07:30' } });
+        chatModel('Hmm, I will still check in on you, mister.');
+        const data = await say(session.id, persona.id, 'Stop reminding me about the squats, I have it covered.');
+        expect(data.reminderNotes).toMatchObject([{ action: 'stopped', reminderId: squats.id }]);
+    });
+
+    it('pauses nothing when it is not clear which one is meant', async () => {
+        const { character, persona, session } = await newChat();
+        await reminderService.create({ characterId: character.id, personaId: persona.id, text: 'Morning stretches', schedule: { kind: 'fixed', days: [1], time: '07:30' } });
+        await reminderService.create({ characterId: character.id, personaId: persona.id, text: 'Evening stretches', schedule: { kind: 'fixed', days: [1], time: '21:00' } });
+        chatModel('Okay.', { stop: ['stretches'] });
+        const data = await say(session.id, persona.id, 'No more stretch reminders.');
+        expect((await ledger(character.id)).every(row => row.enabled)).toBe(true);
+        expect(data.reminderNotes[0].action).toBe('unclear');
+    });
+});
+
+describe('the question asked after a reply', () => {
+    it('is only asked when the turn mentions a reminder, and never breaks the turn', async () => {
+        const { persona, session } = await newChat();
+        const quiet = chatModel('Come here, tell me about it.', { set: [{ when: 'every day 07:30', what: 'squats' }] });
+        await say(session.id, persona.id, 'Long day at work.');
+        expect(quiet.questions).toEqual([]);
+
+        chatModel('Sure, every morning.');
+        vi.spyOn(llmService, 'chat').mockRejectedValue(new Error('model is gone'));
+        const data = await say(session.id, persona.id, 'Remind me every day at 7:30 to do squats');
+        expect(data.assistantMessage.content).toBe('Sure, every morning.');
+        expect(data.reminderNotes).toEqual([]);
+    });
+
+    it('shows the model the turn and the date', async () => {
+        const { persona, session } = await newChat();
+        const { questions } = chatModel('Consider it done.');
+        await say(session.id, persona.id, 'Remind me tomorrow at 3pm to call the dentist');
+        expect(questions[0]).toContain('Remind me tomorrow at 3pm to call the dentist');
+        expect(questions[0]).toContain('Consider it done.');
+        expect(questions[0]).toContain('It is now Monday, January 4, 2027');
+    });
+});

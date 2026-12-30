@@ -12,7 +12,8 @@ export interface LLMParams {
     num_predict?: number;
     num_ctx?: number;
     stop?: string[];
-    format?: string;
+    /** 'json', or a JSON schema the answer must follow. */
+    format?: string | Record<string, unknown>;
 }
 
 export interface ChatMessage {
