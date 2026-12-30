@@ -5,5 +5,7 @@ export async function register() {
     if (process.env.NEXT_RUNTIME === 'nodejs') {
         const { startDiarySweep } = await import('@/services/chat-pipeline');
         startDiarySweep();
+        const { reminderService } = await import('@/services/reminder-service');
+        reminderService.start();
     }
 }

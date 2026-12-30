@@ -1,6 +1,6 @@
 import { fileInside, insidePublic } from '@/lib/safe-path';
 import { db } from '@/lib/db';
-import { characters, chatSessions, chatMessages, memories, characterVideos, characterLooks, relationshipProfiles, diaryEntries, personas, lorebooks } from '@/lib/db/schema';
+import { characters, chatSessions, chatMessages, memories, characterVideos, characterLooks, relationshipProfiles, diaryEntries, personas, lorebooks, reminders, reminderRuns } from '@/lib/db/schema';
 import { lorebookService, parseNames } from './lorebook-service';
 import { memoryService } from './memory-service';
 import { eq, ne, inArray, sql } from 'drizzle-orm';
@@ -151,6 +151,8 @@ export const characterService = {
 
         db.transaction(tx => {
             if (doomedBooks.length > 0) tx.delete(lorebooks).where(inArray(lorebooks.name, doomedBooks)).run();
+            tx.delete(reminderRuns).where(inArray(reminderRuns.reminderId, tx.select({ id: reminders.id }).from(reminders).where(eq(reminders.characterId, id)))).run();
+            tx.delete(reminders).where(eq(reminders.characterId, id)).run();
             tx.delete(characterVideos).where(eq(characterVideos.characterId, id)).run();
             tx.delete(characterLooks).where(eq(characterLooks.characterId, id)).run();
             tx.delete(relationshipProfiles).where(eq(relationshipProfiles.characterId, id)).run();

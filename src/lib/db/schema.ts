@@ -27,6 +27,8 @@ export const characters = sqliteTable('characters', {
     voiceSample: text('voice_sample'), // Deprecated: Path to reference audio file
     voiceSampleText: text('voice_sample_text'), // Deprecated: Transcript of the reference audio
     voiceSpeed: real('voice_speed').default(1.0),
+    // The character may write to the user unprompted (reminders); off unless switched on.
+    canReachOut: integer('can_reach_out', { mode: 'boolean' }).default(false),
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
     updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
 });
@@ -181,5 +183,43 @@ export const diaryEntries = sqliteTable('diary_entries', {
     fromMessageId: integer('from_message_id'),
     toMessageId: integer('to_message_id'),
     entryDate: text('entry_date').notNull(), // ISO timestamp of the last message covered
+    createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+});
+
+// A character's ledger: things it reminds one persona of, on a schedule.
+export const reminders = sqliteTable('reminders', {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    characterId: integer('character_id').references(() => characters.id, { onDelete: 'cascade' }).notNull(),
+    personaId: integer('persona_id').default(0).notNull(), // 0 = no persona
+    // 'fixed' repeats on weekdays at a time of day; 'once' fires a single time.
+    kind: text('kind').default('fixed').notNull(),
+    text: text('text').notNull(), // What to remind of, in the user's words
+    days: text('days'), // fixed: JSON array of weekdays, 0 = Sunday
+    time: text('time'), // fixed: "HH:MM", server local time
+    at: text('at'), // once: ISO date-time
+    enabled: integer('enabled', { mode: 'boolean' }).default(true),
+    createdBy: text('created_by').default('user').notNull(), // 'user' | 'character'
+    nextDueAt: text('next_due_at'), // ISO; null when there is nothing left to send
+    createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+});
+
+// One row each time a reminder was sent; the message it produced and whether it was done.
+export const reminderRuns = sqliteTable('reminder_runs', {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    reminderId: integer('reminder_id').references(() => reminders.id, { onDelete: 'cascade' }).notNull(),
+    dueAt: text('due_at').notNull(),
+    sentAt: text('sent_at').notNull(),
+    sessionId: integer('session_id'),
+    messageId: integer('message_id'),
+    doneAt: text('done_at'),
+});
+
+// A browser or phone that asked to receive notifications.
+export const pushSubscriptions = sqliteTable('push_subscriptions', {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    endpoint: text('endpoint').notNull().unique(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    label: text('label'),
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 });

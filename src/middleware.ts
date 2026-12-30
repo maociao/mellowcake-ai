@@ -8,7 +8,7 @@ import { verifyToken } from '@/lib/auth';
  * purpose: an earlier version skipped the check for any path that merely contained ".png",
  * ".mp4" and similar, which let "/api/chats/1.png" and crafted file paths through without a login.
  */
-const PUBLIC_PATHS = new Set(['/login', '/api/auth/login', '/api/auth/logout', '/favicon.ico', '/manifest.json', '/sw.js']);
+const PUBLIC_PATHS = new Set(['/login', '/api/auth/login', '/api/auth/logout', '/favicon.ico', '/manifest.json', '/sw.js', '/push-sw.js']);
 const PUBLIC_PATTERNS = [
     /^\/workbox-[a-z0-9]+\.js$/, // service worker runtime written by next-pwa
     /^\/icons\/[a-zA-Z0-9._-]+$/, // app icons named in the manifest

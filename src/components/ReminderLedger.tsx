@@ -1,0 +1,297 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { NotificationSetup } from './NotificationSetup';
+
+interface Reminder {
+    id: number;
+    personaId: number;
+    kind: 'fixed' | 'once';
+    text: string;
+    days: number[];
+    time: string | null;
+    at: string | null;
+    enabled: boolean;
+    createdBy: string;
+    nextDueAt: string | null;
+    when: string;
+    recent: { id: number; sentAt: string; doneAt: string | null }[];
+}
+
+interface QuietHours { enabled: boolean; start: string; end: string }
+
+interface Draft {
+    id: number | null;
+    text: string;
+    kind: 'fixed' | 'once';
+    days: number[];
+    time: string;
+    at: string;
+    personaId: number;
+}
+
+interface Props {
+    characterId: number;
+    characterName: string;
+    personaId: number | null;
+    personas: { id: number; name: string }[];
+}
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAYS = [1, 2, 3, 4, 5];
+const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
+
+/** A date for a "datetime-local" field: local time, to the minute. */
+function localInput(date: Date): string {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function shortWhen(iso: string): string {
+    return new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+/**
+ * A character's ledger: whether it may write unprompted, what it reminds the user of and
+ * when, and the hours in which nothing is sent. Reminders belong to one persona each.
+ */
+export function ReminderLedger({ characterId, characterName, personaId, personas }: Props) {
+    const name = characterName.trim();
+    const [reachOut, setReachOut] = useState(false);
+    const [reminders, setReminders] = useState<Reminder[]>([]);
+    const [quiet, setQuiet] = useState<QuietHours | null>(null);
+    const [draft, setDraft] = useState<Draft | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const [loaded, setLoaded] = useState(false);
+
+    const load = useCallback(async () => {
+        try {
+            const res = await fetch(`/api/reminders?characterId=${characterId}`);
+            if (!res.ok) throw new Error();
+            const data = await res.json();
+            setReachOut(data.reachOut);
+            setReminders(data.reminders);
+            setQuiet(data.quietHours);
+            setLoaded(true);
+        } catch {
+            setError('Could not load the reminders.');
+        }
+    }, [characterId]);
+
+    useEffect(() => { void load(); }, [load]);
+
+    /** Sends a change and takes the fresh list from the answer. */
+    const send = async (url: string, method: string, body?: unknown): Promise<boolean> => {
+        setBusy(true);
+        setError('');
+        try {
+            const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+            if (!res.ok) {
+                const text = await res.text();
+                setError(text && text.length < 160 ? text : 'That could not be saved.');
+                return false;
+            }
+            const data = await res.json();
+            if (Array.isArray(data.reminders)) setReminders(data.reminders);
+            if (typeof data.reachOut === 'boolean') setReachOut(data.reachOut);
+            return true;
+        } catch {
+            setError('That could not be saved.');
+            return false;
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const newDraft = (): Draft => ({
+        id: null, text: '', kind: 'fixed', days: WEEKDAYS, time: '07:30',
+        at: localInput(new Date(Date.now() + 60 * 60 * 1000)), personaId: personaId || 0,
+    });
+
+    const edit = (r: Reminder): Draft => ({
+        id: r.id, text: r.text, kind: r.kind, days: r.days.length ? r.days : WEEKDAYS, time: r.time || '07:30',
+        at: localInput(r.at ? new Date(r.at) : new Date(Date.now() + 60 * 60 * 1000)), personaId: r.personaId,
+    });
+
+    const saveDraft = async () => {
+        if (!draft) return;
+        const body = {
+            characterId, personaId: draft.personaId, text: draft.text, kind: draft.kind,
+            ...(draft.kind === 'fixed' ? { days: draft.days, time: draft.time } : { at: draft.at ? new Date(draft.at).toISOString() : '' }),
+        };
+        const ok = draft.id === null
+            ? await send('/api/reminders', 'POST', body)
+            : await send(`/api/reminders/${draft.id}`, 'PUT', body);
+        if (ok) setDraft(null);
+    };
+
+    const saveQuiet = async (next: QuietHours) => {
+        setQuiet(next);
+        await send('/api/reminders/quiet-hours', 'PUT', next);
+    };
+
+    const personaName = (id: number) => personas.find(p => p.id === id)?.name || (id ? 'a deleted persona' : 'no persona');
+    const field = 'bg-gray-700 rounded p-2 text-white text-sm';
+    const sameDays = (a: number[], b: number[]) => a.length === b.length && a.every(d => b.includes(d));
+
+    if (!loaded) return <p className="text-sm text-gray-400">{error || 'Loading...'}</p>;
+
+    return (
+        <div className="space-y-5">
+            {/* The switch: nothing is ever sent for a character that has it off. */}
+            <div className="bg-gray-700/60 rounded p-3 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                    <div className="text-sm font-medium text-gray-200">{name} can message me</div>
+                    <div className="text-xs text-gray-400">
+                        {reachOut ? `${name} writes to you when a reminder below is due.` : `Off: ${name} never writes first, and the reminders below wait.`}
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    role="switch"
+                    aria-checked={reachOut}
+                    aria-label={`${name} can message me`}
+                    disabled={busy}
+                    onClick={() => send('/api/reminders/reach-out', 'PUT', { characterId, on: !reachOut })}
+                    className={`w-11 h-6 shrink-0 rounded-full relative transition-colors ${reachOut ? 'bg-green-500' : 'bg-gray-500'}`}
+                >
+                    <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${reachOut ? 'translate-x-5' : ''}`} />
+                </button>
+            </div>
+
+            <NotificationSetup />
+
+            {error && <p className="text-sm text-red-400" role="alert">{error}</p>}
+
+            {/* The ledger */}
+            <div>
+                <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-sm font-semibold text-gray-300">Reminders</h3>
+                    {!draft && <button type="button" onClick={() => setDraft(newDraft())} className="px-3 py-1.5 rounded text-sm bg-blue-600 hover:bg-blue-500 text-white">Add a reminder</button>}
+                </div>
+
+                {reminders.length === 0 && !draft && (
+                    <p className="text-sm text-gray-400">Nothing yet. Add something for {name} to remind you of, such as squats every weekday morning.</p>
+                )}
+
+                <ul className="space-y-2">
+                    {reminders.map(r => (
+                        <li key={r.id} className={`bg-gray-700/60 rounded p-3 ${r.enabled ? '' : 'opacity-60'}`}>
+                            <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                    <div className="text-sm text-white break-words">{r.text}</div>
+                                    <div className="text-xs text-gray-400 mt-0.5">
+                                        {r.when} · for {personaName(r.personaId)}
+                                        {r.createdBy === 'character' && ` · added by ${name}`}
+                                    </div>
+                                    <div className="text-xs text-gray-400 mt-0.5">
+                                        {!r.enabled ? 'Paused' : r.nextDueAt ? `Next: ${shortWhen(r.nextDueAt)}` : 'Finished'}
+                                    </div>
+                                </div>
+                                <div className="flex shrink-0 gap-1 text-xs">
+                                    <button type="button" disabled={busy} onClick={() => send(`/api/reminders/${r.id}`, 'PUT', { enabled: !r.enabled })} className="px-2 py-1 rounded bg-gray-600 hover:bg-gray-500 text-white">{r.enabled ? 'Pause' : 'Resume'}</button>
+                                    <button type="button" disabled={busy} onClick={() => setDraft(edit(r))} className="px-2 py-1 rounded bg-gray-600 hover:bg-gray-500 text-white">Edit</button>
+                                    <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Delete the reminder "${r.text}" and its history?`)) void send(`/api/reminders/${r.id}`, 'DELETE'); }} className="px-2 py-1 rounded bg-gray-600 hover:bg-red-600 text-white">Delete</button>
+                                </div>
+                            </div>
+                            {r.recent.length > 0 && (
+                                <div className="mt-2 flex items-center gap-1.5 text-xs text-gray-400">
+                                    <span>Recent:</span>
+                                    {[...r.recent].reverse().map(run => (
+                                        <span
+                                            key={run.id}
+                                            title={`${shortWhen(run.sentAt)}: ${run.doneAt ? 'done' : 'not marked done'}`}
+                                            className={`inline-block h-3 w-3 rounded-full ${run.doneAt ? 'bg-green-500' : 'border border-gray-400'}`}
+                                        />
+                                    ))}
+                                    <span>{r.recent.filter(run => run.doneAt).length} of {r.recent.length} done</span>
+                                </div>
+                            )}
+                        </li>
+                    ))}
+                </ul>
+
+                {draft && (
+                    <form onSubmit={e => { e.preventDefault(); void saveDraft(); }} className="mt-3 bg-gray-700/40 border border-gray-600 rounded p-3 space-y-3">
+                        <div>
+                            <label htmlFor="reminder-text" className="block text-xs font-medium text-gray-400 mb-1">What should {name} remind you of?</label>
+                            <input id="reminder-text" autoFocus maxLength={300} value={draft.text} onChange={e => setDraft({ ...draft, text: e.target.value })} placeholder="Do your squats" className={`${field} w-full`} />
+                        </div>
+
+                        <div className="flex gap-2 text-sm">
+                            {(['fixed', 'once'] as const).map(kind => (
+                                <button key={kind} type="button" aria-pressed={draft.kind === kind} onClick={() => setDraft({ ...draft, kind })} className={`px-3 py-1.5 rounded ${draft.kind === kind ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300'}`}>
+                                    {kind === 'fixed' ? 'Repeats' : 'Once'}
+                                </button>
+                            ))}
+                        </div>
+
+                        {draft.kind === 'fixed' ? (
+                            <>
+                                <div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {DAYS.map((label, day) => {
+                                            const on = draft.days.includes(day);
+                                            return (
+                                                <button key={day} type="button" aria-pressed={on} onClick={() => setDraft({ ...draft, days: on ? draft.days.filter(d => d !== day) : [...draft.days, day].sort() })} className={`w-11 py-1.5 rounded text-xs ${on ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300'}`}>
+                                                    {label}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                    <div className="mt-1.5 flex gap-3 text-xs">
+                                        <button type="button" onClick={() => setDraft({ ...draft, days: WEEKDAYS })} className={`underline ${sameDays(draft.days, WEEKDAYS) ? 'text-white' : 'text-gray-400'}`}>Weekdays</button>
+                                        <button type="button" onClick={() => setDraft({ ...draft, days: EVERY_DAY })} className={`underline ${sameDays(draft.days, EVERY_DAY) ? 'text-white' : 'text-gray-400'}`}>Every day</button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label htmlFor="reminder-time" className="block text-xs font-medium text-gray-400 mb-1">At</label>
+                                    <input id="reminder-time" type="time" required value={draft.time} onChange={e => setDraft({ ...draft, time: e.target.value })} className={field} />
+                                </div>
+                            </>
+                        ) : (
+                            <div>
+                                <label htmlFor="reminder-at" className="block text-xs font-medium text-gray-400 mb-1">When</label>
+                                <input id="reminder-at" type="datetime-local" required value={draft.at} onChange={e => setDraft({ ...draft, at: e.target.value })} className={field} />
+                            </div>
+                        )}
+
+                        <div>
+                            <label htmlFor="reminder-persona" className="block text-xs font-medium text-gray-400 mb-1">For</label>
+                            <select id="reminder-persona" value={draft.personaId} onChange={e => setDraft({ ...draft, personaId: Number(e.target.value) })} className={field}>
+                                <option value={0}>No persona</option>
+                                {personas.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                            </select>
+                            <p className="text-xs text-gray-500 mt-1">{name} writes in the most recent chat with this persona.</p>
+                        </div>
+
+                        <div className="flex justify-end gap-2">
+                            <button type="button" onClick={() => { setDraft(null); setError(''); }} className="px-3 py-1.5 rounded text-sm bg-gray-600 hover:bg-gray-500 text-white">Cancel</button>
+                            <button type="submit" disabled={busy || !draft.text.trim() || (draft.kind === 'fixed' && draft.days.length === 0)} className="px-3 py-1.5 rounded text-sm bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50">
+                                {draft.id === null ? 'Add' : 'Save'}
+                            </button>
+                        </div>
+                    </form>
+                )}
+            </div>
+
+            {/* Quiet hours are one setting for every character. */}
+            {quiet && (
+                <div className="bg-gray-700/60 rounded p-3">
+                    <label className="flex items-center gap-2 text-sm font-medium text-gray-200">
+                        <input type="checkbox" checked={quiet.enabled} onChange={e => saveQuiet({ ...quiet, enabled: e.target.checked })} className="h-4 w-4" />
+                        Quiet hours
+                    </label>
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-gray-300">
+                        <label htmlFor="quiet-start">From</label>
+                        <input id="quiet-start" type="time" disabled={!quiet.enabled} value={quiet.start} onChange={e => e.target.value && saveQuiet({ ...quiet, start: e.target.value })} className={`${field} disabled:opacity-50`} />
+                        <label htmlFor="quiet-end">to</label>
+                        <input id="quiet-end" type="time" disabled={!quiet.enabled} value={quiet.end} onChange={e => e.target.value && saveQuiet({ ...quiet, end: e.target.value })} className={`${field} disabled:opacity-50`} />
+                    </div>
+                    <p className="text-xs text-gray-400 mt-2">Applies to every character. A reminder that falls in these hours is sent once they end.</p>
+                </div>
+            )}
+        </div>
+    );
+}

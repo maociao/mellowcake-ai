@@ -15,6 +15,7 @@ import { waitForImage, isAbort } from '@/lib/image-job';
 import CallMode from '@/components/CallMode';
 import { AttachButtons, AttachedPreviews, SentPicture, isSentPicture, usePictureAttachments } from '@/components/PictureAttach';
 import { RelationshipPanel } from '@/components/RelationshipPanel';
+import { ReminderLedger } from '@/components/ReminderLedger';
 import { MemoryEditor } from '@/components/MemoryEditor';
 import { VideoManager } from '@/components/VideoManager';
 import { VoiceManager } from '@/components/VoiceManager';
@@ -100,6 +101,13 @@ export default function ChatPage() {
     characterRef.current = character;
     const [allCharacters, setAllCharacters] = useState<CharacterDetails[]>([]);
     const [messages, setMessages] = useState<Message[]>([]);
+    // Messages a character sent because of a reminder, by message id.
+    const [reminderRuns, setReminderRuns] = useState<Record<number, { runId: number; text: string; doneAt: string | null }>>({});
+    const takeReminderRuns = (list: unknown) => {
+        const byMessage: Record<number, { runId: number; text: string; doneAt: string | null }> = {};
+        if (Array.isArray(list)) for (const run of list) if (run?.messageId) byMessage[run.messageId] = { runId: run.runId, text: run.text, doneAt: run.doneAt ?? null };
+        setReminderRuns(byMessage);
+    };
     const [input, setInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     // isLoading only changes on the next render; this stops a second tap that lands before it.
@@ -160,7 +168,7 @@ export default function ChatPage() {
 
     // Prompt Inspection State
     const [viewingPrompt, setViewingPrompt] = useState<string | null>(null);
-    const [charEditTab, setCharEditTab] = useState<'details' | 'memories' | 'videos' | 'voice'>('details');
+    const [charEditTab, setCharEditTab] = useState<'details' | 'memories' | 'reminders' | 'videos' | 'voice'>('details');
 
     // Copy State
     const [copiedId, setCopiedId] = useState<number | null>(null);
@@ -367,6 +375,7 @@ export default function ChatPage() {
             if (res.ok) {
                 const data = await res.json();
                 setMessages(data.messages);
+                takeReminderRuns(data.reminderRuns);
                 if (data.session.personaId) {
                     setSelectedPersonaId(data.session.personaId);
                 }
@@ -779,6 +788,15 @@ export default function ChatPage() {
         resyncTimers.current = [];
     };
 
+    const markReminderDone = async (messageId: number, runId: number, done: boolean) => {
+        try {
+            const res = await fetch(`/api/reminders/runs/${runId}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ done }) });
+            if (!res.ok) return;
+            const { doneAt } = await res.json();
+            setReminderRuns(prev => (prev[messageId] ? { ...prev, [messageId]: { ...prev[messageId], doneAt } } : prev));
+        } catch { /* the button stays as it was */ }
+    };
+
     /** Replaces the messages on screen with what the server has. Returns them, or null if that failed. */
     const reloadMessages = async (sessionId: number): Promise<Message[] | null> => {
         try {
@@ -787,11 +805,37 @@ export default function ChatPage() {
             const data = await res.json();
             if (sessionRef.current !== sessionId) return null;
             setMessages(data.messages);
+            takeReminderRuns(data.reminderRuns);
             return data.messages;
         } catch {
             return null;
         }
     };
+
+    // A character may write on their own (a reminder). Show it when the notification arrives
+    // or when the page comes back into view; tapping the notification opens the chat it is in.
+    useEffect(() => {
+        const refresh = () => {
+            if (sessionRef.current && !busyRef.current) void reloadMessages(sessionRef.current);
+        };
+        const onMessage = (event: MessageEvent) => {
+            const data = event.data;
+            if (!data || data.url !== `/chat/${characterId}`) return;
+            if (data.type === 'mellowcake-open' && Number.isInteger(data.sessionId) && data.sessionId !== sessionRef.current && !busyRef.current) {
+                void selectSession(data.sessionId);
+            } else if (data.type === 'mellowcake-push' || data.type === 'mellowcake-open') {
+                refresh();
+            }
+        };
+        const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
+        navigator.serviceWorker?.addEventListener('message', onMessage);
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            navigator.serviceWorker?.removeEventListener('message', onMessage);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [characterId]);
 
     /**
      * A reply that failed on the way may still be finished and saved by the server. Show what
@@ -1622,6 +1666,7 @@ export default function ChatPage() {
                         <div className="flex border-b border-gray-700 mb-4">
                             <button type="button" onClick={() => setCharEditTab('details')} className={`px-4 py-2 ${charEditTab === 'details' ? 'border-b-2 border-blue-500 text-white' : 'text-gray-400'}`}>Details</button>
                             <button type="button" onClick={() => setCharEditTab('memories')} className={`px-4 py-2 ${charEditTab === 'memories' ? 'border-b-2 border-blue-500 text-white' : 'text-gray-400'}`}>Memories</button>
+                            <button type="button" onClick={() => setCharEditTab('reminders')} className={`px-4 py-2 ${charEditTab === 'reminders' ? 'border-b-2 border-blue-500 text-white' : 'text-gray-400'}`}>Reminders</button>
                             <button type="button" onClick={() => setCharEditTab('videos')} className={`px-4 py-2 ${charEditTab === 'videos' ? 'border-b-2 border-blue-500 text-white' : 'text-gray-400'}`}>Videos</button>
                             <button type="button" onClick={() => setCharEditTab('voice')} className={`px-4 py-2 ${charEditTab === 'voice' ? 'border-b-2 border-blue-500 text-white' : 'text-gray-400'}`}>Voice</button>
                         </div>
@@ -1788,6 +1833,8 @@ export default function ChatPage() {
                                 <RelationshipPanel characterId={character.id} personaId={selectedPersonaId} />
                                 <MemoryEditor characterId={character.id} />
                             </>
+                        ) : charEditTab === 'reminders' ? (
+                            <ReminderLedger characterId={character.id} characterName={character.name} personaId={selectedPersonaId} personas={personas} />
                         ) : charEditTab === 'videos' ? (
                             <VideoManager characterId={character.id} />
                         ) : (
@@ -2328,6 +2375,25 @@ export default function ChatPage() {
                                                     {(() => { try { return new URL(s.url).hostname.replace(/^www\./, ''); } catch { return 'link'; } })()}
                                                 </a>
                                             ))}
+                                        </div>
+                                    );
+                                })()}
+
+                                {(() => {
+                                    // Sent because of a reminder: say which, and let it be ticked off.
+                                    const run = msg.id ? reminderRuns[msg.id] : undefined;
+                                    if (!run) return null;
+                                    return (
+                                        <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/60">
+                                            <span className="min-w-0 break-words">Reminder: {run.text}</span>
+                                            <button
+                                                type="button"
+                                                aria-pressed={!!run.doneAt}
+                                                onClick={() => markReminderDone(msg.id!, run.runId, !run.doneAt)}
+                                                className={`px-2 py-0.5 rounded-full border ${run.doneAt ? 'border-green-400 bg-green-500/20 text-green-300' : 'border-white/30 hover:border-white text-white/80'}`}
+                                            >
+                                                {run.doneAt ? '✓ Done' : 'Mark done'}
+                                            </button>
                                         </div>
                                     );
                                 })()}

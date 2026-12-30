@@ -2,6 +2,7 @@
 
 import { useSettingsStore } from '@/lib/store/settings-store';
 import { useState, useEffect } from 'react';
+import { NotificationSetup } from './NotificationSetup';
 import { HelpTooltip } from '@/components/ui/HelpTooltip';
 
 interface SettingsModalProps {
@@ -257,6 +258,11 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                             <HelpTooltip text="Characters can look things up on the internet when you ask, or when they need a fact they do not have. Needs search switched on in the server settings (WEB_SEARCH)." />
                         </label>
                         <p className="text-xs text-gray-500 mt-1">Search queries go to public search engines. Sources are listed under the reply.</p>
+                    </div>
+
+                    <div>
+                        <NotificationSetup />
+                        <p className="text-xs text-gray-500 mt-1">Which characters may write to you, and when, is set on each character&apos;s Reminders tab.</p>
                     </div>
 
                     <div className="pt-4 border-t border-gray-700">

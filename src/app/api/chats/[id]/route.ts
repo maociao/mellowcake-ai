@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { chatService } from '@/services/chat-service';
 import { Logger } from '@/lib/logger';
+import { reminderService } from '@/services/reminder-service';
 
 export async function GET(
     request: NextRequest,
@@ -15,7 +16,8 @@ export async function GET(
 
         const messages = await chatService.getMessages(id);
 
-        return NextResponse.json({ session, messages });
+        // Which of the messages are reminders, and whether each was marked done.
+        return NextResponse.json({ session, messages, reminderRuns: await reminderService.runsForSession(id) });
     } catch (error) {
         Logger.error('Error fetching chat:', error);
         return new NextResponse('Internal Server Error', { status: 500 });
