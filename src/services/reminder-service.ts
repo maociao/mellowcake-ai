@@ -5,7 +5,7 @@ import { CONFIG } from '@/config';
 import { Logger } from '@/lib/logger';
 import { getSetting, setSetting } from '@/lib/app-settings';
 import { DEFAULT_QUIET_HOURS, MAX_REMINDER_TEXT, MAX_UNANSWERED, describeSchedule, inQuietHours, isCheckIn, nextDue, validTime, type QuietHours, type Schedule } from '@/lib/reminder-schedule';
-import { mentionsReminder, parseWhen, plainStopRequest } from '@/lib/reminder-when';
+import { claimsReminderSet, mentionsReminder, parseWhen, plainStopRequest } from '@/lib/reminder-when';
 import { scheduleOf } from './reminder-prompt';
 import { characterService } from './character-service';
 import { personaService } from './persona-service';
@@ -18,8 +18,8 @@ type ReminderRow = typeof reminders.$inferSelect;
 
 /** Something a reply did to the ledger, shown under that reply. */
 export type ChatNote = {
-    /** set: a reminder was added. stopped: one was paused. untimed: asked for without a time, so not set. unclear: could not be acted on. full: the ledger is full. */
-    action: 'set' | 'stopped' | 'untimed' | 'unclear' | 'full';
+    /** set: a reminder was added. stopped: one was paused. untimed: asked for without a time, so not set. unclear: could not be acted on. full: the ledger is full. claimed: the reply says one was set, and nothing was. */
+    action: 'set' | 'stopped' | 'untimed' | 'unclear' | 'full' | 'claimed';
     reminderId?: number;
     text: string;
     when: string;
@@ -284,7 +284,7 @@ export const reminderService = {
      * to follow a fixed JSON shape, which the model keeps to far better than to a tag it is
      * supposed to slip into a reply written in character.
      */
-    async detect(args: { model: string; messages: ChatMessage[]; reply: string; userName: string; charName: string; numCtx: number }, now = new Date()): Promise<Found> {
+    async detect(args: { model: string; messages: ChatMessage[]; reply: string; userName: string; charName: string; numCtx: number; again?: boolean }, now = new Date()): Promise<Found> {
         const { userName, charName } = args;
         const today = now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
         const question = `[Out of the story. Answer as a careful assistant, not as ${charName}.]
@@ -302,7 +302,8 @@ Leave a list empty when it does not apply. A reminder that was only talked about
 It is now ${today}, ${clock(now)}.
 Answer with JSON only.`;
         const messages = fitToWindow([...args.messages, { role: 'assistant', content: args.reply }, { role: 'user', content: question }], args.numCtx, 200);
-        const raw = await llmService.chat(args.model, messages, { temperature: 0, num_predict: 220, num_ctx: args.numCtx, format: FOUND_SCHEMA });
+        // Asked a second time, the same question at temperature 0 would only get the same answer.
+        const raw = await llmService.chat(args.model, messages, { temperature: args.again ? 0.5 : 0, num_predict: 220, num_ctx: args.numCtx, format: FOUND_SCHEMA });
         try {
             const data = JSON.parse(raw);
             const text = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
@@ -411,13 +412,31 @@ Answer with JSON only.`;
                 const before = await db.select().from(reminders).where(or(eq(reminders.sourceMessageId, args.messageId), eq(reminders.stoppedMessageId, args.messageId)));
                 if (before.length > 0) return notesOf(before, [args.messageId]);
             }
-            const found = await this.detect(args);
+            let found = await this.detect(args);
+            const nothing = (f: Found) => f.set.length === 0 && f.untimed.length === 0 && f.stop.length === 0;
+            // The reply says a reminder was set and the model reports none: on a muddled turn it
+            // sometimes answers with empty lists, so it is asked once more.
+            const claimed = claimsReminderSet(args.reply);
+            const first = found;
+            if (claimed && nothing(found)) found = await this.detect({ ...args, again: true });
+            Logger.info(`[Reminders] Chat turn in message ${args.messageId}: the model reported ${JSON.stringify(first)}${found === first ? '' : `, asked again: ${JSON.stringify(found)}`}`);
+            const empty = nothing(found);
             // Only what this message asked for: the model sometimes reports a request from an earlier turn.
             const said = args.userText.toLowerCase();
             found.untimed = found.untimed.filter(what => (what.toLowerCase().match(/[a-z0-9]{3,}/g) || []).some(word => said.includes(word)));
             const asked = plainStopRequest(args.userText);
             if (asked && found.stop.length === 0) found.stop.push(asked);
             const notes = await this.apply(found, { ...args, said: `${args.userText} ${args.reply}` });
+            // Still nothing: the user is told, so the character's word is never all there is. Not when
+            // the reply names a reminder that already exists ("I've already set one for the squats").
+            if (claimed && empty && notes.length === 0) {
+                const words = (value: string) => (value.toLowerCase().match(/[a-z0-9]{3,}/g) || []).filter(word => !COMMON_WORDS.has(word)).map(word => word.slice(0, 5));
+                const inReply = new Set(words(args.reply));
+                const kept = (await db.select().from(reminders).where(and(eq(reminders.characterId, args.characterId), eq(reminders.personaId, args.personaId), eq(reminders.enabled, true))))
+                    .filter(row => row.kind !== 'once' || !!row.nextDueAt);
+                const named = (row: ReminderRow) => { const own = words(row.text); return own.length > 0 && own.filter(word => inReply.has(word)).length * 2 >= own.length; };
+                if (!kept.some(named)) notes.push({ action: 'claimed', text: '', when: '' });
+            }
             if (notes.length > 0) Logger.info(`[Reminders] Chat turn in message ${args.messageId}: ${notes.map(note => `${note.action} "${note.text}"`).join(', ')}`);
             return notes.map(note => ({ ...note, messageId: args.messageId }));
         } catch (error) {
