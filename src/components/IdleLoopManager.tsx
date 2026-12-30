@@ -39,6 +39,11 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
         return () => window.removeEventListener('keydown', onKey);
     }, [zoom]);
     const jobsRef = useRef<Job[]>([]);
+    // Requests the server has not answered yet. Starting a loop can take several seconds (a frame is
+    // cut from the clip and uploaded first); until then the button must already count as pressed.
+    type Starting = Omit<Job, 'promptId' | 'startedAt'>;
+    const startingRef = useRef<Starting[]>([]);
+    const [starting, setStarting] = useState<Starting[]>([]);
 
     const saveJobs = useCallback((next: Job[]) => {
         jobsRef.current = next;
@@ -113,7 +118,11 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
         return () => clearInterval(timer);
     }, [characterId, storageKey, formKey, refresh, saveJobs]);
 
-    const start = async (url: string, body: object, job: Omit<Job, 'promptId' | 'startedAt'>) => {
+    const start = async (url: string, body: object, job: Starting) => {
+        // A second press before the first was answered would queue the same render twice.
+        if (startingRef.current.some(s => s.type === job.type && s.lookId === job.lookId)) return;
+        const setPending = (next: Starting[]) => { startingRef.current = next; setStarting(next); };
+        setPending([...startingRef.current, job]);
         setError('');
         try {
             const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -124,6 +133,8 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
             saveJobs([...jobsRef.current, { ...job, ...(job.type === 'look' ? { outfit, scene, pose } : {}), promptId: data.promptId, startedAt: Date.now() }]);
         } catch (e: any) {
             setError(e.message);
+        } finally {
+            setPending(startingRef.current.filter(s => s !== job));
         }
     };
 
@@ -190,7 +201,9 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
     };
 
     const minutes = (job: Job) => Math.max(0, Math.round((Date.now() - job.startedAt) / 60000));
-    const busyLook = (lookId: number) => jobs.some(j => j.lookId === lookId);
+    const busyLook = (lookId: number) => jobs.some(j => j.lookId === lookId) || starting.some(s => s.lookId === lookId);
+    const startingLook = starting.some(s => s.type === 'look' && !s.lookId);
+    const extending = (clipId: number) => jobs.some(j => j.extendId === clipId) || starting.some(s => s.extendId === clipId);
     const remaking = (lookId: number) => jobs.some(j => j.type === 'look' && j.lookId === lookId);
 
     return (
@@ -222,8 +235,8 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
                     placeholder="Pose (optional), e.g. one hand on the hip, leaning against the wall"
                     className="w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-sm"
                 />
-                <button onClick={createLook} className="px-4 py-2 rounded text-white text-sm bg-purple-600 hover:bg-purple-500">
-                    Create look
+                <button onClick={createLook} disabled={startingLook} className={`px-4 py-2 rounded text-white text-sm ${startingLook ? 'bg-gray-500 cursor-not-allowed' : 'bg-purple-600 hover:bg-purple-500'}`}>
+                    {startingLook ? 'Starting…' : 'Create look'}
                 </button>
             </div>
 
@@ -338,7 +351,7 @@ export function IdleLoopManager({ characterId }: { characterId: number }) {
                                                 title="Makes a longer copy of this loop: it carries on from the middle of the last movement, using the Movement text above"
                                                 className={`w-full text-[11px] px-2 py-1 rounded ${busyLook(look.id) ? 'bg-gray-600 text-gray-400 cursor-not-allowed' : 'bg-gray-600 text-white hover:bg-gray-500'}`}
                                             >
-                                                Extend
+                                                {extending(clip.id) ? 'Extending…' : 'Extend'}
                                             </button>
                                         </div>
                                     ))}
