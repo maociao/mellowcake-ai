@@ -58,8 +58,20 @@ const tickAt = (now: Date) => { vi.setSystemTime(now); return reminderService.ti
 const tickWhenDue = async (id: number) => tickAt(new Date((await due(id)).getTime() + 60_000));
 const say = (sessionId: number, personaId: number, content: string) => chat(request('/api/chat', 'POST', { sessionId, personaId, content, stream: false }));
 
+/** Background work a chat in an earlier test left waiting. It runs on the real clock, so it could start in the middle of a later test and make the scheduler answer 'busy'. */
+function dropBackgroundWork() {
+    const state = (globalThis as Record<string, unknown>).__mellowcakeMaintenance as
+        { pending: Map<number, { timer: ReturnType<typeof setTimeout> | null }>; running: Set<number>; lastActivity: number } | undefined;
+    if (!state) return;
+    for (const entry of state.pending.values()) if (entry.timer) clearTimeout(entry.timer);
+    state.pending.clear();
+    state.running.clear();
+    state.lastActivity = 0;
+}
+
 beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
+    dropBackgroundWork();
     send.mockClear();
     await db.delete(reminderRuns);
     await db.delete(reminders);
