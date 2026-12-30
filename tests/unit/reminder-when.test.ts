@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mentionsReminder, parseWhen, plainStopRequest } from '@/lib/reminder-when';
+import { claimsReminderSet, mentionsReminder, parseWhen, plainStopRequest } from '@/lib/reminder-when';
 
 // Monday, January 4, 2027, 10:00 in the morning.
 const now = new Date(2027, 0, 4, 10, 0);
@@ -106,5 +106,27 @@ describe('mentionsReminder', () => {
     it('leaves ordinary talk alone', () => {
         expect(mentionsReminder('I had such a long day at work.', 'Come here. Tell me about it.')).toBe(false);
         expect(mentionsReminder('Do you remember what we talked about yesterday?', 'Of course I remember.')).toBe(false);
+    });
+});
+
+describe('claimsReminderSet', () => {
+    it('recognises a reply that says a reminder was set', () => {
+        for (const reply of [
+            "I've set a reminder for tonight at 7 PM for dinner.",
+            "Hey Matt, I've got that set for you - reminder for 2 PM this afternoon.",
+            'Sure, I have scheduled a reminder for tomorrow at nine.',
+            'Your reminder is set for 2 PM.',
+            'I set a reminder for you.',
+        ]) expect(claimsReminderSet(reply), reply).toBe(true);
+    });
+
+    it('does not take a question, an offer or an action for it', () => {
+        for (const reply of [
+            'Do you want me to set a reminder for that?',
+            'I can set a reminder if you like.',
+            "I'll remind you. What time?",
+            '*I set a reminder on my phone* What were you saying?',
+            'Should I set it to alert you on your phone as well?',
+        ]) expect(claimsReminderSet(reply), reply).toBe(false);
     });
 });

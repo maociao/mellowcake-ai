@@ -14,6 +14,14 @@ export function mentionsReminder(userText: string, reply: string): boolean {
     return ASKED.test(userText || '') || PROMISED.test(reply || '');
 }
 
+// "I've set a reminder for 7", "I've got that set for you - a reminder for 2 PM", "your reminder is set".
+const CLAIMED = /\b(?:i|we)(?:'ve| have)?\s+(?:just |already |now |gone ahead and )?(?:set|scheduled|added|created|saved|put in|got)\b[^.!?\n]{0,60}\breminder\b|\breminder\b[^.!?\n]{0,40}\b(?:is|'s|has been|is now|is all)\s+(?:set|scheduled|added|saved)\b/i;
+
+/** Whether the reply says, in so many words, that a reminder has been set. Actions between asterisks do not count. */
+export function claimsReminderSet(reply: string): boolean {
+    return CLAIMED.test((reply || '').replace(/\*[^*]*\*/g, ' '));
+}
+
 /**
  * What a plainly worded request names: "stop reminding me about the stretches" gives "the stretches".
  * Used when the model, swayed by a reply that argues back, does not report the request itself.

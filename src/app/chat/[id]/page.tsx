@@ -109,7 +109,7 @@ export default function ChatPage() {
         setReminderRuns(byMessage);
     };
     // What a reply did to the character's reminders (set one, paused one), by message id.
-    type ReminderNote = { messageId: number; action: 'set' | 'stopped' | 'untimed' | 'unclear' | 'full'; reminderId?: number; text: string; when: string };
+    type ReminderNote = { messageId: number; action: 'set' | 'stopped' | 'untimed' | 'unclear' | 'full' | 'claimed'; reminderId?: number; text: string; when: string };
     const [reminderNotes, setReminderNotes] = useState<Record<number, ReminderNote[]>>({});
     const takeReminderNotes = (list: unknown, replace: boolean) => {
         setReminderNotes(prev => {
@@ -2439,6 +2439,7 @@ export default function ChatPage() {
                                             {note.action === 'stopped' && <>{character.name.trim()} paused the reminder: <span className="text-white/80">{note.text}</span></>}
                                             {note.action === 'unclear' && <>{character.name.trim()} meant to change a reminder (“{note.text}”) but it was not clear enough to act on. Nothing was changed; you can do it on the Reminders tab.</>}
                                             {note.action === 'untimed' && <>Nothing was set for “{note.text}”: a reminder needs a day and a time, a check-in how often. Say when, or add it on the Reminders tab.</>}
+                                            {note.action === 'claimed' && <>{character.name.trim()} said a reminder was set, but nothing was. Say the day and time again, or add it on the Reminders tab.</>}
                                             {note.action === 'full' && <>The reminder “{note.text}” was not added: the list is full.</>}
                                         </span>
                                         {(note.action === 'set' || note.action === 'stopped') && (

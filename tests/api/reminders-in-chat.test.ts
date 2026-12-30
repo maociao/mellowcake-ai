@@ -176,6 +176,52 @@ describe('setting a reminder by asking in a chat', () => {
     });
 });
 
+describe('a reply that says a reminder was set', () => {
+    /** The model answers the question after the reply with each of `answers` in turn. */
+    function answering(reply: string, answers: object[]) {
+        vi.spyOn(llmService, 'chatStream').mockImplementation(async function* () { yield reply; });
+        const asked = vi.spyOn(llmService, 'chat');
+        for (const answer of answers) asked.mockResolvedValueOnce(JSON.stringify({ set: [], checkins: [], untimed: [], stop: [], ...answer }));
+        return asked;
+    }
+
+    it('is checked a second time when the model reports nothing', async () => {
+        const { character, persona, session } = await newChat();
+        const asked = answering('I have set a reminder for tonight at 7 PM for dinner.', [{}, { set: [{ when: 'today 19:00', what: 'dinner' }] }]);
+        const data = await say(session.id, persona.id, 'No, just add a reminder for 7 pm tonight');
+        expect(asked).toHaveBeenCalledTimes(2);
+        expect(asked.mock.calls[0][2]).toMatchObject({ temperature: 0 });
+        expect(asked.mock.calls[1][2]).toMatchObject({ temperature: 0.5 });
+        expect(await ledger(character.id)).toMatchObject([{ kind: 'once', text: 'dinner' }]);
+        expect(data.reminderNotes).toMatchObject([{ action: 'set', text: 'dinner' }]);
+    });
+
+    it('is contradicted by a note when nothing was set after all', async () => {
+        const { character, persona, session } = await newChat();
+        const asked = answering("*taps the screen* I've set a reminder for tonight at 7 PM for dinner.", [{}, {}]);
+        const data = await say(session.id, persona.id, 'No, just add a reminder for 7 pm tonight');
+        expect(asked).toHaveBeenCalledTimes(2);
+        expect(await ledger(character.id)).toEqual([]);
+        expect(data.reminderNotes).toEqual([{ messageId: data.assistantMessage.id, action: 'claimed', text: '', when: '' }]);
+    });
+
+    it('gets no such note when it names a reminder that is already kept', async () => {
+        const { character, persona, session } = await newChat();
+        await reminderService.create({ characterId: character.id, personaId: persona.id, text: 'Do your squats', schedule: { kind: 'fixed', days: [1, 2, 3, 4, 5], time: '07:30' } });
+        answering("I've already set a reminder for your squats, remember?", [{}, {}]);
+        const data = await say(session.id, persona.id, 'Did you set that reminder?');
+        expect(data.reminderNotes).toEqual([]);
+    });
+
+    it('is not asked about twice when the reply claims nothing', async () => {
+        const { persona, session } = await newChat();
+        const asked = answering('What should I remind you of?', [{}]);
+        const data = await say(session.id, persona.id, 'Can you remind me of something');
+        expect(asked).toHaveBeenCalledTimes(1);
+        expect(data.reminderNotes).toEqual([]);
+    });
+});
+
 describe('stopping a reminder by asking in a chat', () => {
     it('pauses the one that is meant, and undo resumes it', async () => {
         const { character, persona, session } = await newChat();
