@@ -90,7 +90,17 @@ export function usePictureAttachments() {
         setError('');
     }, []);
 
-    return { enabled, attached, uploading: uploading > 0, error, addFiles, remove, clear };
+    /** Puts back pictures of a message that did not get through (they are still stored on the server). */
+    const restore = useCallback((addresses: string[]) => {
+        if (addresses.length === 0) return;
+        setAttached(list => {
+            const next = [...list, ...addresses.filter(a => !list.includes(a))];
+            count.current = next.length;
+            return next;
+        });
+    }, []);
+
+    return { enabled, attached, uploading: uploading > 0, error, addFiles, remove, clear, restore };
 }
 
 type Attachments = ReturnType<typeof usePictureAttachments>;

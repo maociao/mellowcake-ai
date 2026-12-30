@@ -34,6 +34,16 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
 
 ## Development Rules
 
+### 0. Before proposing a pull request
+`main` is protected; every change goes through a pull request. A **new feature** is not finished until all three of these are done, and the pull request says what they found:
+1. **Code review** of the branch against `main`, looking for real bugs (wrong logic, edge cases that will occur, races, state out of sync). Fix what is real and add a test for each fix.
+2. **Security review** of the same diff: new routes behind auth, input from the browser, the model, the web or uploaded files treated as untrusted, nothing secret in the diff (the repository is public).
+3. **Documentation**: `README.md` for what the user sees and has to set up, this file for how it works and the rules that keep it working.
+
+Changes that only touch documentation do not need the two reviews. CI (type-check, lint, tests, build) and CodeQL run on every pull request and are in addition to the reviews, not instead of them.
+
+`GEMINI.md` is a link to this file.
+
 ### 1. Logging
 **Strictly Enforced**: High-quality logging is essential for debugging this multi-service architecture.
 - **Server-Side**: NEVER use `console.log`, `console.error`, or `console.warn`.
@@ -95,6 +105,12 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
   - Before writing, `passes()` asks the model with a JSON schema (`availability`, `send`, `reason`) whether this moment falls in a time the user said they are busy or away. A pass stores a `reminder_runs` row with `passed_reason` and no message, and does not count as unanswered. Unreadable answer = send.
   - A check-in more than 30 minutes late (quiet hours, server off) is re-planned, not sent; if the model cannot write it, it is skipped (no plain-text fallback). No `runId` in the push payload and no Done button.
   - From a chat they arrive in the `checkins` list of `detect` (`how`: "2 times a day" / "after 6 hours quiet", read by `parseWhen`), only when the user asked.
+
+- **What a chat turn may change** (rules from the security review; keep them):
+  - `detect` is given `built.messages`, the prompt as it was *before* a web search, never the prompt with search results in it.
+  - `apply` sets only what the user or the reply named (`said`), stops only a reminder the user named (`userText`) and that shares at least half of the named words, and a check-in only when the user's own message asked. On regenerate, `userText` has picture descriptions stripped, the message before the reply must be the user's, and a reply that already set or stopped something does not do it again (`regenerated`).
+  - A sent one-off (`kind = 'once'`, `next_due_at` null) is history: it does not count toward the cap and cannot be stopped.
+- `tick` catches a throwing `deliver` and moves that row on (a one-off is retried every 10 minutes for an hour), so one bad row cannot block the queue or resend every minute. `deliver` gives up with `'busy'` if a chat request arrived while the message was being written (`lastChatActivity`). Deleting a persona deletes its reminders.
 
 ### 7. Web Search
 - Off unless `WEB_SEARCH=true`. The system prompt then tells the model to write `[SEARCH: query]` instead of a reply (`webSearchInstruction` in `context-manager.ts`).

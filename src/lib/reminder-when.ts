@@ -29,6 +29,9 @@ export function plainStopRequest(userText: string): string | null {
 /** Until this hour of the night, "tomorrow" is taken to mean the coming morning. */
 const LATE_NIGHT_UNTIL = 4;
 
+/** "mondays", "tuesdays": a plural means every week. ("tues" and "thurs" end in s too, and do not.) */
+const PLURAL_DAYS = new Set(['sundays', 'mondays', 'tuesdays', 'wednesdays', 'thursdays', 'fridays', 'saturdays']);
+
 const NUMBER_WORDS: Record<string, number> = { a: 1, an: 1, one: 1, once: 1, two: 2, twice: 2, 'a couple': 2, 'a couple of': 2, three: 3, thrice: 3, 'a few': 3, four: 4, six: 6, twelve: 12 };
 /** The hours a check-in asked for in a chat falls between; they can be changed on the Reminders tab. */
 export const CHECK_IN_FROM = '09:00';
@@ -73,15 +76,16 @@ export function parseWhen(input: string, now: Date): Schedule | null {
     if (!text) return null;
 
     // Check-ins without a clock time: so many a day, or after so many hours of quiet.
-    const quiet = /\b(\d{1,3}(?:\.5)?|an?|one|two|three|six|twelve) ?(hours?|hrs?|days?)\b.*\b(quiet|silen(?:ce|t)|without|not heard|haven'?t heard|no (?:word|message|contact|reply))\b/.exec(text);
+    const quiet = /(?<![\d.])(\d{1,3}(?:\.5)?|an?|one|two|three|six|twelve) ?(hours?|hrs?|days?)\b.*\b(quiet|silen(?:ce|t)|without|not heard|haven'?t heard|no (?:word|message|contact|reply))\b/.exec(text);
     if (quiet) {
         const count = NUMBER_WORDS[quiet[1]] ?? Number(quiet[1]);
         const hours = count * (quiet[2].startsWith('d') ? 24 : 1);
         return hours >= 1 && hours <= MAX_SILENCE_HOURS ? { kind: 'silence', hours } : null;
     }
-    const often = /\b(\d|once|twice|thrice|one|two|three|four|a couple(?: of)?|a few) ?(?:x|times?)? ?(?:a|per|each|every) ?day\b/.exec(text);
+    const often = /(?<![\d.:])\b(\d ?(?:x|times?)|once|twice|thrice|(?:one|two|three|four|a couple(?: of)?|a few) times?) ?(?:a|per|each|every) ?day\b/.exec(text);
     if (often && !/\d{1,2}(?::\d{2}| ?[ap]m)/.test(text.replace(often[0], ''))) {
-        const perDay = NUMBER_WORDS[often[1]] ?? Number(often[1]);
+        const amount = often[1].replace(/ ?(?:x|times?)$/, '');
+        const perDay = NUMBER_WORDS[amount] ?? Number(amount);
         return perDay >= 1 && perDay <= MAX_PER_DAY ? { kind: 'loose', perDay, from: CHECK_IN_FROM, to: CHECK_IN_TO } : null;
     }
 
@@ -103,7 +107,9 @@ export function parseWhen(input: string, now: Date): Schedule | null {
     const mins = time.minutes % 60;
     const words = time.rest.split(' ').filter(Boolean);
 
-    const repeating = words.some(w => ['every', 'each', 'daily', 'weekdays', 'weekends', 'everyday', 'nightly'].includes(w) || /s$/.test(w) && w in DAY_WORDS);
+    // "every other day", "every second week": not something a weekly schedule can hold.
+    if (/\b(every|each) (other|second|third|2nd|3rd|\d+)\b/.test(text)) return null;
+    const repeating = words.some(w => ['every', 'each', 'daily', 'weekdays', 'weekends', 'everyday', 'nightly'].includes(w) || PLURAL_DAYS.has(w));
     if (repeating && !date) {
         const days = new Set<number>();
         for (const word of words) {

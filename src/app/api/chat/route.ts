@@ -150,7 +150,8 @@ export async function POST(request: NextRequest) {
             // A reminder asked for or promised in this turn goes into the character's ledger.
             const reminderNotes = built.reminders && !callMode
                 ? await reminderService.fromChatTurn({
-                    userText: passTurn ? '' : text, reply: responseContent, model: selectedModel, messages: promptMessages, userName, charName: character.name,
+                    // The prompt as it was before any web search: text from the web must not be able to set or stop a reminder.
+                    userText: passTurn ? '' : text, reply: responseContent, model: selectedModel, messages: built.messages, userName, charName: character.name,
                     numCtx: built.numCtx, characterId: character.id, personaId: persona?.id || 0, messageId: assistantMsg.id,
                 })
                 : [];

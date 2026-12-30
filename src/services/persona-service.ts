@@ -1,6 +1,6 @@
 import { db } from '@/lib/db';
-import { personas, chatSessions, relationshipProfiles } from '@/lib/db/schema';
-import { eq } from 'drizzle-orm';
+import { personas, chatSessions, relationshipProfiles, reminderRuns, reminders } from '@/lib/db/schema';
+import { eq, inArray } from 'drizzle-orm';
 import fs from 'fs';
 import path from 'path';
 
@@ -31,6 +31,12 @@ export const personaService = {
         return db.transaction(tx => {
             tx.update(chatSessions).set({ personaId: null }).where(eq(chatSessions.personaId, id)).run();
             tx.delete(relationshipProfiles).where(eq(relationshipProfiles.personaId, id)).run();
+            // Reminders and check-ins are for one persona; without it there is nobody to send them to.
+            const mine = tx.select({ id: reminders.id }).from(reminders).where(eq(reminders.personaId, id)).all().map(row => row.id);
+            if (mine.length > 0) {
+                tx.delete(reminderRuns).where(inArray(reminderRuns.reminderId, mine)).run();
+                tx.delete(reminders).where(inArray(reminders.id, mine)).run();
+            }
             return tx.delete(personas).where(eq(personas.id, id)).run();
         });
     },

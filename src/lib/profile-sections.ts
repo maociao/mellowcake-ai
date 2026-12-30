@@ -35,7 +35,7 @@ export function parseProfile(text: string): ProfileSections {
             continue;
         }
         // "- ..." is the placeholder from the format shown to the model.
-        if (!current || !line || /^[-*]\s*(\.\.\.|…|\((none|nothing)[^)]*\))?$/i.test(line)) continue;
+        if (!current || !line || /^[-*]\s*(\.\.\.|…|\(?(none|nothing|n\/a)[^)]*\)?\.?)?$/i.test(line)) continue;
         out[current].push(line.replace(/^\*\s+/, '- '));
     }
     return out;

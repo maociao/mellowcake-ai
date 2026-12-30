@@ -72,6 +72,18 @@ describe('uploading a picture to send', () => {
         expect(pictureExtension(new Uint8Array([1, 2, 3]))).toBeNull();
     });
 
+    it('stops reading an upload that hides its size once it is over the limit', async () => {
+        let sent = 0;
+        const endless = new ReadableStream<Uint8Array>({
+            pull(controller) { sent += 1; controller.enqueue(new Uint8Array(1024 * 1024)); },
+        });
+        const res = await uploadPicture(new NextRequest('http://app.test/api/chat/pictures', {
+            method: 'POST', body: endless, headers: { 'content-type': 'multipart/form-data; boundary=x' }, duplex: 'half',
+        } as ConstructorParameters<typeof NextRequest>[1]));
+        expect(res.status).toBe(413);
+        expect(sent).toBeLessThan(40);
+    });
+
     it('refuses a picture that is too large', async () => {
         const big = Buffer.concat([JPEG, Buffer.alloc(8 * 1024 * 1024)]);
         expect((await upload(big)).status).toBe(413);

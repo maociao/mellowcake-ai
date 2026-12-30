@@ -12,7 +12,7 @@ import { personaService } from './persona-service';
 import { chatService } from './chat-service';
 import { llmService, type ChatMessage } from './llm-service';
 import { pushService } from './push-service';
-import { chatBusy, finalizeResponse, fitToWindow, noteChatActivity, prepareContext, resolveLorebookNames } from './chat-pipeline';
+import { chatBusy, finalizeResponse, fitToWindow, lastChatActivity, noteChatActivity, prepareContext, resolveLorebookNames } from './chat-pipeline';
 
 type ReminderRow = typeof reminders.$inferSelect;
 
@@ -40,6 +40,8 @@ const FOUND_SCHEMA = {
 };
 
 const MAX_PER_REPLY = 3;
+/** Words too common to tell one reminder from another. */
+const COMMON_WORDS = new Set(['your', 'the', 'and', 'for', 'you', 'reminder', 'reminders', 'remind', 'reminding', 'about', 'that', 'this', 'with', 'take', 'make', 'have', 'get', 'matt', 'more', 'some', 'stop', 'please']);
 /** A runaway model must not fill the ledger. */
 const MAX_PER_PERSONA = 25;
 
@@ -50,6 +52,9 @@ const TOO_LATE_MS = 24 * 60 * 60 * 1000;
 /** Later than this and the character is told, so the message fits the actual time. */
 const LATE_MS = 20 * 60 * 1000;
 const TICK_MS = 60_000;
+/** A one-off that failed to go out is tried again this much later, for this long. */
+const RETRY_ONCE_MS = 10 * 60_000;
+const RETRY_ONCE_FOR_MS = 60 * 60_000;
 /** A check-in held back this long (quiet hours, the computer was off) is given a new moment instead of going out at once. */
 const STALE_CHECK_IN_MS = 30 * 60_000;
 /** A check-in planned this soon after the user wrote is moved on: they are talking already. */
@@ -72,6 +77,18 @@ function columnsOf(schedule: Schedule) {
         perDay: schedule.kind === 'loose' ? schedule.perDay : null,
         hours: schedule.kind === 'silence' ? schedule.hours : null,
     };
+}
+
+/** The notes under the given messages that these rows stand for: set by that reply, or paused by it. */
+function notesOf(rows: ReminderRow[], ids: number[]): (ChatNote & { messageId: number })[] {
+    const notes: (ChatNote & { messageId: number })[] = [];
+    for (const row of rows) {
+        const schedule = scheduleOf(row);
+        const when = schedule ? describeSchedule(schedule) : '';
+        if (row.sourceMessageId && ids.includes(row.sourceMessageId)) notes.push({ messageId: row.sourceMessageId, action: 'set', reminderId: row.id, text: row.text, when });
+        if (!row.enabled && row.stoppedMessageId && ids.includes(row.stoppedMessageId)) notes.push({ messageId: row.stoppedMessageId, action: 'stopped', reminderId: row.id, text: row.text, when });
+    }
+    return notes;
 }
 
 /** When a check-in last went out or was let pass. */
@@ -312,13 +329,21 @@ Answer with JSON only.`;
      * that happened (shown under the reply). A "when" that cannot be read sets nothing: the
      * note says so instead of guessing.
      */
-    async apply(found: Found, context: { characterId: number; personaId: number; messageId: number }, now = new Date()): Promise<ChatNote[]> {
+    async apply(found: Found, context: { characterId: number; personaId: number; messageId: number; userText?: string; said?: string }, now = new Date()): Promise<ChatNote[]> {
         const notes: ChatNote[] = [];
         if (found.set.length === 0 && found.stop.length === 0 && found.untimed.length === 0) return notes;
         const mine = (await db.select().from(reminders).where(eq(reminders.characterId, context.characterId)))
             .filter(row => row.personaId === context.personaId);
         const plain = (value: string) => value.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
-        const words = (value: string) => new Set((plain(value).match(/[a-z0-9]{3,}/g) || []).filter(word => !['your', 'the', 'and', 'for', 'you', 'reminder', 'reminders'].includes(word)));
+        // Words are compared by their first letters, so "stretching" finds "stretches".
+        const words = (value: string) => new Set((plain(value).match(/[a-z0-9]{3,}/g) || []).filter(word => !COMMON_WORDS.has(word)).map(word => word.slice(0, 5)));
+        const shares = (a: Set<string>, b: Set<string>) => [...a].filter(word => b.has(word)).length;
+        // A one-off that has been sent is history: it neither fills the list nor can be stopped.
+        const live = (row: ReminderRow) => !!row.enabled && (row.kind !== 'once' || !!row.nextDueAt);
+        // What the two people actually wrote. Nothing is set or stopped that neither of them named,
+        // whatever else was in the prompt (search results, a picture's description).
+        const said = context.said === undefined ? null : words(context.said);
+        const asked = context.userText === undefined ? null : words(context.userText);
 
         for (const item of found.set) {
             const text = item.what.slice(0, MAX_REMINDER_TEXT).trim();
@@ -328,9 +353,14 @@ Answer with JSON only.`;
                 continue;
             }
             const when = describeSchedule(schedule);
-            // Asked twice, or a regenerated reply: the reminder is already there.
-            if (mine.some(row => row.enabled && plain(row.text) === plain(text) && JSON.stringify(scheduleOf(row)) === JSON.stringify(schedule))) continue;
-            if (mine.filter(row => row.enabled).length + notes.filter(note => note.action === 'set').length >= MAX_PER_PERSONA) {
+            // A check-in is the model's summary of a request, so its words need not match; the user must have asked.
+            if (isCheckIn(schedule.kind) ? context.userText !== undefined && !mentionsReminder(context.userText, '') : said && shares(words(text), said) === 0) {
+                notes.push({ action: 'unclear', text, when: item.when });
+                continue;
+            }
+            // Asked twice: the reminder is already there.
+            if (mine.some(row => live(row) && plain(row.text) === plain(text) && JSON.stringify(scheduleOf(row)) === JSON.stringify(schedule))) continue;
+            if (mine.filter(live).length + notes.filter(note => note.action === 'set').length >= MAX_PER_PERSONA) {
                 notes.push({ action: 'full', text, when });
                 continue;
             }
@@ -348,10 +378,15 @@ Answer with JSON only.`;
 
         for (const what of found.stop) {
             const wanted = words(what);
-            const matches = mine.filter(row => row.enabled && (row.kind !== 'once' || row.nextDueAt) && [...wanted].some(word => words(row.text).has(word)));
+            // At least half of what was named has to be in the reminder ("take things less seriously"
+            // is not "take your vitamins"), and the user has to have named it themselves.
+            const matches = mine.filter(row => {
+                const own = words(row.text);
+                return live(row) && wanted.size > 0 && shares(wanted, own) * 2 >= wanted.size && (!asked || shares(own, asked) > 0);
+            });
             // Only when it is clear which one is meant; pausing the wrong reminder is worse than pausing none.
             if (matches.length !== 1) {
-                if (mine.some(row => row.enabled)) notes.push({ action: 'unclear', text: what, when: '' });
+                if (mine.some(live)) notes.push({ action: 'unclear', text: what, when: '' });
                 continue;
             }
             const [row] = matches;
@@ -367,16 +402,22 @@ Answer with JSON only.`;
      * For the chat routes: checks a finished turn for reminders and acts on them. Never throws;
      * a turn must not fail because of this.
      */
-    async fromChatTurn(args: { userText: string; reply: string; model: string; messages: ChatMessage[]; userName: string; charName: string; numCtx: number; characterId: number; personaId: number; messageId: number }): Promise<(ChatNote & { messageId: number })[]> {
+    async fromChatTurn(args: { userText: string; reply: string; model: string; messages: ChatMessage[]; userName: string; charName: string; numCtx: number; characterId: number; personaId: number; messageId: number; regenerated?: boolean }): Promise<(ChatNote & { messageId: number })[]> {
         if (!mentionsReminder(args.userText, args.reply)) return [];
         try {
+            if (args.regenerated) {
+                // The first version of this reply already set or stopped something: a new wording
+                // of the reply does not do it a second time. Undo is how it is taken back.
+                const before = await db.select().from(reminders).where(or(eq(reminders.sourceMessageId, args.messageId), eq(reminders.stoppedMessageId, args.messageId)));
+                if (before.length > 0) return notesOf(before, [args.messageId]);
+            }
             const found = await this.detect(args);
             // Only what this message asked for: the model sometimes reports a request from an earlier turn.
             const said = args.userText.toLowerCase();
             found.untimed = found.untimed.filter(what => (what.toLowerCase().match(/[a-z0-9]{3,}/g) || []).some(word => said.includes(word)));
             const asked = plainStopRequest(args.userText);
             if (asked && found.stop.length === 0) found.stop.push(asked);
-            const notes = await this.apply(found, args);
+            const notes = await this.apply(found, { ...args, said: `${args.userText} ${args.reply}` });
             if (notes.length > 0) Logger.info(`[Reminders] Chat turn in message ${args.messageId}: ${notes.map(note => `${note.action} "${note.text}"`).join(', ')}`);
             return notes.map(note => ({ ...note, messageId: args.messageId }));
         } catch (error) {
@@ -389,15 +430,7 @@ Answer with JSON only.`;
     async notesForSession(sessionId: number): Promise<(ChatNote & { messageId: number })[]> {
         const ids = (await chatService.getMessages(sessionId)).map(message => message.id);
         if (ids.length === 0) return [];
-        const rows = await db.select().from(reminders).where(or(inArray(reminders.sourceMessageId, ids), inArray(reminders.stoppedMessageId, ids)));
-        const notes: (ChatNote & { messageId: number })[] = [];
-        for (const row of rows) {
-            const schedule = scheduleOf(row);
-            const when = schedule ? describeSchedule(schedule) : '';
-            if (row.sourceMessageId && ids.includes(row.sourceMessageId)) notes.push({ messageId: row.sourceMessageId, action: 'set', reminderId: row.id, text: row.text, when });
-            if (!row.enabled && row.stoppedMessageId && ids.includes(row.stoppedMessageId)) notes.push({ messageId: row.stoppedMessageId, action: 'stopped', reminderId: row.id, text: row.text, when });
-        }
-        return notes;
+        return notesOf(await db.select().from(reminders).where(or(inArray(reminders.sourceMessageId, ids), inArray(reminders.stoppedMessageId, ids))), ids);
     },
 
     /** The reminder messages in a chat, so the page can show what each was for and a Done button. */
@@ -427,12 +460,24 @@ Answer with JSON only.`;
         state.running = true;
         try {
             return await this.deliver(due.reminder, now);
+        } catch (error) {
+            // One reminder that cannot be sent must not hold up all the others, nor go out again
+            // every minute: it moves on to its next turn (a one-off gets one more try, later).
+            const row = due.reminder;
+            const schedule = scheduleOf(row);
+            const [sent] = await db.select({ id: reminderRuns.id }).from(reminderRuns).where(and(eq(reminderRuns.reminderId, row.id), eq(reminderRuns.dueAt, row.nextDueAt || ''))).limit(1);
+            const retry = row.kind === 'once' && !sent && now.getTime() - new Date(row.nextDueAt || now).getTime() < RETRY_ONCE_FOR_MS;
+            const next = retry ? new Date(now.getTime() + RETRY_ONCE_MS)
+                : schedule && row.kind !== 'once' ? nextDue(schedule, now, { unanswered: row.unanswered, usedAt: now }) : null;
+            await db.update(reminders).set({ nextDueAt: next?.toISOString() ?? null }).where(eq(reminders.id, row.id));
+            Logger.error(`[Reminders] Reminder ${row.id} could not be sent; ${next ? 'it will be tried again at its next time' : 'it has been given up'}:`, error);
+            return 'skipped';
         } finally {
             state.running = false;
         }
     },
 
-    async deliver(row: ReminderRow, now: Date): Promise<'skipped' | 'passed' | 'sent'> {
+    async deliver(row: ReminderRow, now: Date): Promise<'skipped' | 'passed' | 'busy' | 'sent'> {
         const schedule = scheduleOf(row);
         const due = new Date(row.nextDueAt || now.toISOString());
         const checkIn = isCheckIn(row.kind);
@@ -458,6 +503,12 @@ Answer with JSON only.`;
         for (let at = schedule.kind === 'fixed' ? nextDue(schedule, due) : null; at && at.getTime() <= now.getTime() && missed < 30; at = nextDue(schedule, at)) missed++;
 
         const persona = row.personaId ? await personaService.getById(row.personaId) : null;
+        if (row.personaId && !persona) {
+            // The persona it was for is gone; there is nobody to send it to.
+            await db.update(reminders).set({ enabled: false, nextDueAt: null }).where(eq(reminders.id, row.id));
+            Logger.info(`[Reminders] Paused reminder ${row.id}: its persona no longer exists`);
+            return 'skipped';
+        }
         const userName = persona?.name || 'User';
 
         // The most recent chat between this character and this persona; a new one if there is none.
@@ -477,12 +528,15 @@ Answer with JSON only.`;
 
         let content = '';
         let promptUsed: string | undefined;
+        // Building the prompt counts as chat activity itself; anything after this mark is the user's.
+        let marked: number | null = null;
         try {
             const built = await prepareContext({
                 mode: 'chat', session, character, persona, history,
                 lorebookNames: resolveLorebookNames(undefined, session, character),
                 numPredict: 120, model: CONFIG.OLLAMA_CHAT_MODEL, webSearch: false, reachOut: note,
             });
+            marked = lastChatActivity();
             if (checkIn) {
                 const reason = await this.passes({ messages: built.messages, numCtx: built.numCtx, charName: character.name, userName, now, sinceUserMs, lastSaid: lastUser?.content.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\s+/g, ' ').trim().slice(0, 400) });
                 if (reason !== null) {
@@ -510,6 +564,10 @@ Answer with JSON only.`;
             return 'skipped';
         }
         if (!content) content = `Reminder: ${row.text}`;
+        // Writing it took a while. If the user started talking meanwhile, it waits: the message
+        // would land in the middle of their turn. It is written afresh once the chat is quiet.
+        if (marked !== null && lastChatActivity() !== marked) return 'busy';
+        if (checkIn) row.unanswered = (await this.get(row.id))?.unanswered ?? row.unanswered;
         noteChatActivity();
 
         const [message] = await chatService.addMessage(session.id, 'assistant', content, promptUsed, character.name);

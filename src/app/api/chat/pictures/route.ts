@@ -16,16 +16,35 @@ export async function GET() {
  * sent afterwards through /api/chat with that address; a picture that is never sent is removed
  * by the storage cleanup like any other unused file.
  */
+/** The picture plus the form wrapping around it. */
+const LIMIT = MAX_PICTURE_BYTES + 64 * 1024;
+
 export async function POST(request: NextRequest) {
     try {
         if (!CONFIG.OLLAMA_VISION_MODEL) {
             return new NextResponse('Sending pictures is not set up (OLLAMA_VISION_MODEL)', { status: 503 });
         }
         // Refuse an oversized upload before reading it, when the size is declared.
-        if (Number(request.headers.get('content-length') || 0) > MAX_PICTURE_BYTES + 64 * 1024) {
+        if (Number(request.headers.get('content-length') || 0) > LIMIT) {
             return new NextResponse('Picture too large', { status: 413 });
         }
-        const file = (await request.formData()).get('file');
+        // The declared size can be missing or wrong, so the upload is also counted as it is read
+        // and dropped as soon as it is over the limit.
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        const reader = request.body?.getReader();
+        while (reader) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > LIMIT) {
+                await reader.cancel();
+                return new NextResponse('Picture too large', { status: 413 });
+            }
+            chunks.push(value);
+        }
+        const form = await new Response(new Blob(chunks as BlobPart[]), { headers: { 'content-type': request.headers.get('content-type') || '' } }).formData();
+        const file = form.get('file');
         if (!(file instanceof File)) return new NextResponse('No file uploaded', { status: 400 });
         if (file.size > MAX_PICTURE_BYTES) return new NextResponse('Picture too large', { status: 413 });
 

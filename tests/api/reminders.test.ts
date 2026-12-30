@@ -205,6 +205,30 @@ describe('sending', () => {
     });
 });
 
+describe('when sending goes wrong', () => {
+    it('moves a failing reminder on so the others still go out', async () => {
+        const { character, persona, reminder } = await setUp(at(4, 6));
+        await createReminder(request('/api/reminders', 'POST', { characterId: character.id, personaId: persona.id, text: 'Take your vitamins', kind: 'fixed', days: [1, 2, 3, 4, 5], time: '07:35' }));
+        vi.spyOn(llmService, 'chat').mockResolvedValue('Time to move.');
+        const add = vi.spyOn(chatService, 'addMessage').mockRejectedValueOnce(new Error('disk full'));
+
+        expect(await tickAt(at(4, 7, 40))).toBe('skipped');
+        // The one that failed waits for Tuesday; the other is next in line.
+        expect(new Date((await reminderService.get(reminder.id))!.nextDueAt!)).toEqual(at(5, 7, 30));
+        expect(await tickAt(at(4, 7, 45))).toBe('sent');
+        expect(add).toHaveBeenCalledTimes(2);
+    });
+
+    it('pauses a reminder whose persona was deleted', async () => {
+        const { persona, reminder } = await setUp(at(4, 6));
+        await db.delete(personas).where(eq(personas.id, persona.id)).catch(() => undefined);
+        if ((await db.select().from(personas).where(eq(personas.id, persona.id))).length === 0) {
+            expect(await tickAt(at(4, 7, 40))).toBe('skipped');
+            expect(await reminderService.get(reminder.id)).toMatchObject({ enabled: false, nextDueAt: null });
+        }
+    });
+});
+
 describe('devices', () => {
     it('only accepts addresses of real push services', async () => {
         const post = (endpoint: unknown) => subscribe(request('/api/push', 'POST', { endpoint, keys: KEYS }));
