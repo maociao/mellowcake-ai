@@ -148,14 +148,20 @@ export async function POST(request: NextRequest) {
             logger.flush();
 
             // A reminder asked for or promised in this turn goes into the character's ledger.
-            const reminderNotes = built.reminders && !callMode
-                ? await reminderService.fromChatTurn({
+            const fromTurn = () => built.reminders
+                ? reminderService.fromChatTurn({
                     // The prompt as it was before any web search: text from the web must not be able to set or stop a reminder.
                     userText: passTurn ? '' : text, reply: responseContent, model: selectedModel, messages: built.messages, userName, charName: character.name,
                     numCtx: built.numCtx, characterId: character.id, personaId: persona?.id || 0, messageId: assistantMsg.id,
                 })
-                : [];
-            emit({ type: 'done', userMessage: userMsg, assistantMessage: assistantMsg, reminderNotes });
+                : Promise.resolve([]);
+            // In a call the reply is being spoken as it arrives: its last words must not wait for
+            // this check, so the reply is handed over first and the notes follow in their own event.
+            const late = callMode && wantsStream;
+            if (late) emit({ type: 'done', userMessage: userMsg, assistantMessage: assistantMsg, reminderNotes: [] });
+            const reminderNotes = await fromTurn();
+            if (late) { if (reminderNotes.length > 0) emit({ type: 'reminders', reminderNotes }); }
+            else emit({ type: 'done', userMessage: userMsg, assistantMessage: assistantMsg, reminderNotes });
             runMaintenance({ sessionId, character, persona, built });
             return { userMessage: userMsg, assistantMessage: assistantMsg, reminderNotes };
         };

@@ -260,7 +260,7 @@ export const contextManager = {
         // No pictures in a call, nor with a message the character sends unprompted.
         if (mode === 'chat' && !input.callMode && !input.reachOut) sys.push(`\n${IMAGE_GEN_INSTRUCTION}`);
         if (mode === 'chat' && input.webSearch) sys.push(`\n${webSearchInstruction(userName)}`);
-        const remindersOn = mode === 'chat' && !!input.reminderTool && !input.callMode && !input.reachOut;
+        const remindersOn = mode === 'chat' && !!input.reminderTool && !input.reachOut;
         if (remindersOn) sys.push(`\n${reminderToolInstruction(userName, charName, input.reminderTool!.kept)}`);
 
         const summary = (input.summary || '').trim();
@@ -316,7 +316,7 @@ export const contextManager = {
             turn.push(`\n${userName} gave no reply. Write what ${charName} says or does next. Mention the silence briefly at most, then move things forward. Never repeat sentences from ${charName}'s earlier messages, and do not speak or act for ${userName}. ${styleLine}`);
         } else if (input.callMode && mode === 'chat') {
             // Placed here, late in the prompt, so it outweighs the written style of the history.
-            turn.push(`\n${charName} and ${userName} are now talking on a live voice call. ${userName} hears only what ${charName} says out loud; actions and narration written between asterisks are not heard. Keep it conversational: one to three short, natural spoken sentences, with at most one brief action between asterisks. Everything ${userName} needs to know must be in the spoken words. No emojis, no markdown, no lists. ${userName}'s words come from speech recognition and may contain small mistakes; go by what was most likely meant.`);
+            turn.push(`\n${charName} and ${userName} are now talking on a live voice call. ${userName} hears only what ${charName} says out loud; actions and narration written between asterisks are not heard. Keep it conversational: one to three short, natural spoken sentences, with at most one brief action between asterisks. Everything ${userName} needs to know must be in the spoken words. No emojis, no markdown, no lists. ${userName}'s words come from speech recognition and may contain small mistakes; go by what was most likely meant.${remindersOn ? ` When ${charName} agrees to a reminder, ${charName} says the day and the time back in the same breath, so ${userName} hears what was understood.` : ''}`);
         } else {
             turn.push(`\nContinue the conversation as ${selfName}. ${styleLine}`);
         }

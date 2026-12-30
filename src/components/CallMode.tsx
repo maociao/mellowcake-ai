@@ -6,6 +6,7 @@ import Image from 'next/image';
 import { readEventStream } from '@/lib/stream-client';
 import { nextSpeechChunk, speakableText } from '@/lib/call-speech';
 import { Logger } from '@/lib/logger';
+import { reminderNoteLine, type ReminderNote } from '@/lib/reminder-note';
 
 type CallState = 'connecting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
 
@@ -24,6 +25,8 @@ interface CallModeProps {
     onSilenceSecondsChange: (seconds: number) => void;
     onUserMessage: (message: any) => void;
     onAssistantMessage: (message: any) => void;
+    /** What the reply changed in the reminders; arrives a moment after the reply itself. */
+    onReminderNotes?: (notes: unknown[]) => void;
     /** A turn failed part-way; the server may still have saved some of it. */
     onTurnFailed?: () => void;
     onClose: () => void;
@@ -145,6 +148,8 @@ export default function CallMode(props: CallModeProps) {
     const [level, setLevel] = useState(0);
     const [heard, setHeard] = useState('');
     const [reply, setReply] = useState('');
+    /** What the last reply changed in the reminders. */
+    const [notes, setNotes] = useState<string[]>([]);
     const [muted, setMuted] = useState(false);
     const [speechDetected, setSpeechDetected] = useState(false);
     const [idleClips, setIdleClips] = useState<string[]>([]);
@@ -334,8 +339,10 @@ export default function CallMode(props: CallModeProps) {
         abortRef.current = abort;
         setCallState('thinking');
         setReply('');
+        setNotes([]);
 
         let streamed = '';
+        let delivered = false;
         let consumed = 0; // how much of the speakable text has been handed to the voice
         let generating: Promise<unknown> = Promise.resolve();
         let playing: Promise<void> = Promise.resolve();
@@ -369,7 +376,7 @@ export default function CallMode(props: CallModeProps) {
                 signal: abort.signal,
             });
 
-            const done = await readEventStream(response, event => {
+            await readEventStream(response, event => {
                 if (event.type === 'user') {
                     p.onUserMessage(event.message);
                 } else if (event.type === 'reset') {
@@ -388,26 +395,35 @@ export default function CallMode(props: CallModeProps) {
                         consumed = chunk.end;
                         speak(chunk.text);
                     }
+                } else if (event.type === 'done') {
+                    // Handled here and not after the stream has closed: the server keeps it open a
+                    // little longer to see whether a reminder was asked for.
+                    delivered = true;
+                    p.onAssistantMessage(event.assistantMessage);
+                    // The saved reply can be shorter than what was streamed (an unfinished last sentence is
+                    // cut), so the remainder is taken from the saved text whenever the two line up.
+                    const streamedSpeakable = speakableText(streamed, true);
+                    const savedSpeakable = speakableText(event.assistantMessage?.content || '', true);
+                    const lined = savedSpeakable.startsWith(streamedSpeakable.slice(0, consumed));
+                    const rest = (lined ? savedSpeakable : streamedSpeakable).slice(consumed).trim();
+                    setReply(lined ? savedSpeakable : streamedSpeakable);
+                    if (rest) speak(rest);
+                } else if (event.type === 'reminders' && Array.isArray(event.reminderNotes)) {
+                    p.onReminderNotes?.(event.reminderNotes);
+                    setNotes(event.reminderNotes.map((note: ReminderNote) => reminderNoteLine(note, p.character.name.trim())));
                 }
             });
-
-            p.onAssistantMessage(done.assistantMessage);
-            // The saved reply can be shorter than what was streamed (an unfinished last sentence is
-            // cut), so the remainder is taken from the saved text whenever the two line up.
-            const streamedSpeakable = speakableText(streamed, true);
-            const savedSpeakable = speakableText(done.assistantMessage?.content || '', true);
-            const lined = savedSpeakable.startsWith(streamedSpeakable.slice(0, consumed));
-            const rest = (lined ? savedSpeakable : streamedSpeakable).slice(consumed).trim();
-            setReply(lined ? savedSpeakable : streamedSpeakable);
-            if (rest) speak(rest);
 
             await playing;
         } catch (e) {
             if (abort.signal.aborted || !aliveRef.current) return;
             Logger.error('[Call] Turn failed', e);
             await playing.catch(() => undefined);
-            setError('That reply failed. Listening again.');
-            p.onTurnFailed?.();
+            // A connection lost after the reply had arrived costs only the reminder note.
+            if (!delivered) {
+                setError('That reply failed. Listening again.');
+                p.onTurnFailed?.();
+            }
         }
         if (aliveRef.current && !abort.signal.aborted) beginListening();
     };
@@ -640,6 +656,7 @@ export default function CallMode(props: CallModeProps) {
                 <div className={`w-full overflow-y-auto text-center space-y-2 ${idleClips.length ? 'max-h-[22vh] [text-shadow:0_1px_4px_rgb(0_0_0)]' : 'min-h-[6rem] max-h-[30vh]'}`}>
                     {heard && <p className="text-sm text-gray-400">You: {heard}</p>}
                     {reply && <p className="text-lg leading-snug text-gray-100">{reply}</p>}
+                    {notes.map((line, i) => <p key={i} role="status" className="text-sm text-emerald-300/90">{line}</p>)}
                     {error && <p className="text-sm text-red-400">{error}</p>}
                 </div>
             </div>
