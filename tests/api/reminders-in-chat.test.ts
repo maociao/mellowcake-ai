@@ -141,12 +141,38 @@ describe('setting a reminder by asking in a chat', () => {
         expect(await ledger(character.id)).toEqual([]);
     });
 
-    it('is not offered during a call', async () => {
+    it('works during a voice call, and the spoken reply does not wait for it', async () => {
+        const { character, persona, session } = await newChat();
+        const { prompts, questions } = chatModel('Sure, today at two for the squats.', { set: [{ when: 'today 14:00', what: 'do your squats' }] });
+
+        const res = await chat(request('/api/chat', 'POST', { sessionId: session.id, personaId: persona.id, content: 'Remind me to do my squats this afternoon around two', callMode: true }));
+        const events = (await res.text()).split('\n').filter(Boolean).map(line => JSON.parse(line));
+
+        expect(prompts[0]).toContain('[Reminders]');
+        expect(prompts[0]).toContain('says the day and the time back');
+        expect(questions).toHaveLength(1);
+        const [row] = await ledger(character.id);
+        expect(row).toMatchObject({ kind: 'once', text: 'do your squats', createdBy: 'chat' });
+        expect(new Date(row.at!)).toEqual(new Date(2027, 0, 4, 14, 0));
+
+        // The reply is handed over first; the note follows in its own event.
+        const types = events.map(event => event.type);
+        expect(types.indexOf('done')).toBeGreaterThan(-1);
+        expect(types.indexOf('reminders')).toBeGreaterThan(types.indexOf('done'));
+        const done = events.find(event => event.type === 'done');
+        expect(done.reminderNotes).toEqual([]);
+        expect(events.find(event => event.type === 'reminders').reminderNotes).toMatchObject([{ messageId: done.assistantMessage.id, action: 'set', reminderId: row.id, text: 'do your squats' }]);
+        // Opening the chat after the call shows it under the message.
+        expect((await (await getChat(request(`/api/chats/${session.id}`), params(session.id))).json()).reminderNotes).toMatchObject([{ action: 'set', reminderId: row.id }]);
+    });
+
+    it('sends no extra event in a call when nothing was asked for', async () => {
         const { persona, session } = await newChat();
-        const { prompts, questions } = chatModel('Sure.', { set: [{ when: 'every day 07:30', what: 'squats' }] });
-        await (await chat(request('/api/chat', 'POST', { sessionId: session.id, personaId: persona.id, content: 'Remind me at 7:30', callMode: true, stream: false }))).json();
-        expect(prompts[0]).not.toContain('[Reminders]');
-        expect(questions).toEqual([]);
+        chatModel('Not much, you?');
+        const res = await chat(request('/api/chat', 'POST', { sessionId: session.id, personaId: persona.id, content: 'What are you up to?', callMode: true }));
+        const types = (await res.text()).split('\n').filter(Boolean).map(line => JSON.parse(line).type);
+        expect(types.at(-1)).toBe('done');
+        expect(types).not.toContain('reminders');
     });
 });
 

@@ -2647,6 +2647,7 @@ export default function ChatPage() {
                     onSilenceSecondsChange={seconds => updateSettings({ callSilenceSeconds: seconds })}
                     onUserMessage={message => setMessages(prev => [...prev, message])}
                     onAssistantMessage={message => setMessages(prev => [...prev, message])}
+                    onReminderNotes={notes => takeReminderNotes(notes, false)}
                     onTurnFailed={() => { if (currentSessionId) void reloadMessages(currentSessionId); }}
                     onClose={() => { setInCall(false); if (currentSessionId) void reloadMessages(currentSessionId); }}
                 />

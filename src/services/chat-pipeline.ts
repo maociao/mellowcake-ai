@@ -161,7 +161,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         : [];
 
     // A character that may write to the user can also set reminders when asked in a chat.
-    const reminderTool = CONFIG.REMINDERS && mode === 'chat' && !input.callMode && !input.reachOut && character.canReachOut
+    const reminderTool = CONFIG.REMINDERS && mode === 'chat' && !input.reachOut && character.canReachOut
         ? { kept: await keptReminders(character.id, persona?.id || 0) }
         : undefined;
 
