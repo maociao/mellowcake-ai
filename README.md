@@ -261,14 +261,18 @@ Setting it up:
 1. **On each device** that should get notifications, open Settings (or a character's Reminders tab) and press **Turn on** under "Notifications on this device". The browser asks for permission once. On Android use Chrome; on a desktop the browser has to be running.
 2. **For each character** that may write to you, open the character, go to the **Reminders** tab and switch on "*Name* can message me". Characters are silent until you do.
 3. **Add reminders** on that tab: what it is for, which days and what time (or a single date and time), and which persona it is for.
+4. **Or add a check-in**, which has no set time:
+   - *During the day*: about one to four times a day between two times of day. The app picks a different moment each time.
+   - *When I go quiet*: after so many hours without a message from you to that character.
 
-Or ask in the chat. With the switch on, "remind me every weekday at 7:30 to do squats", "text me in two hours to make sure I ate" or "I have an interview Thursday at 2, check in afterwards" add a reminder, and "stop reminding me about the squats" pauses one. A character can also promise one herself ("I'll check in tomorrow at nine"). What happened is shown in a small note under the reply, with an **Undo**; nothing is ever set without that note. A reminder needs a day and a time: "remind me to call mum sometime" sets nothing and the note says so, whatever the character answered. Asking in a voice call does not set reminders.
+Or ask in the chat. With the switch on, "check in on me once or twice a day" or "if you haven't heard from me in six hours, check on me" add a check-in (between 9 am and 9 pm unless you change it on the tab), "remind me every weekday at 7:30 to do squats", "text me in two hours to make sure I ate" or "I have an interview Thursday at 2, check in afterwards" add a reminder, and "stop reminding me about the squats" pauses one. A character can also promise one herself ("I'll check in tomorrow at nine"). What happened is shown in a small note under the reply, with an **Undo**; nothing is ever set without that note. A reminder needs a day and a time: "remind me to call mum sometime" sets nothing and the note says so, whatever the character answered. Asking in a voice call does not set reminders.
 
 How it behaves:
 - When a reminder is due, the character writes a short message in the most recent chat with that persona, and every device that opted in gets a notification with a preview. Tapping it opens the chat.
 - The message has a **Done** button, in the chat and on the notification. The Reminders tab shows the recent history, and the character is told how you have been doing the next time it writes.
 - **Quiet hours** (10 pm to 7 am unless you change them, one setting for all characters) hold everything back. A reminder that falls in them, or while the computer was off, is sent once at the next allowed moment and worded for the actual time. One that is more than a day late is skipped.
 - Nothing is sent while you are in the middle of a conversation, and at most one message goes out per minute.
+- **Check-ins hold back by themselves.** Before one goes out, the character is asked whether now is a bad moment going by what you last said (in meetings until five, on a flight, asked for space); if so it is let pass, and the Reminders tab shows that and why. Each check-in you leave unanswered doubles the wait until the next, and after three in a row the character waits until you write to her. Any message from you resets that. A check-in that was held up by quiet hours or by the computer being off gets a new moment instead of arriving the minute it can. Check-ins have no Done button.
 
 Things to know:
 - The computer running the app has to be on: the chat model writes the message at the moment it is due. If the model cannot be reached, the reminder is sent as plain text.

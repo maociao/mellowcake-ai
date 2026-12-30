@@ -4,7 +4,7 @@ import { characters, chatSessions, reminderRuns, reminders } from '@/lib/db/sche
 import { CONFIG } from '@/config';
 import { Logger } from '@/lib/logger';
 import { getSetting, setSetting } from '@/lib/app-settings';
-import { DEFAULT_QUIET_HOURS, MAX_REMINDER_TEXT, describeSchedule, inQuietHours, nextDue, validTime, type QuietHours, type Schedule } from '@/lib/reminder-schedule';
+import { DEFAULT_QUIET_HOURS, MAX_REMINDER_TEXT, MAX_UNANSWERED, describeSchedule, inQuietHours, isCheckIn, nextDue, validTime, type QuietHours, type Schedule } from '@/lib/reminder-schedule';
 import { mentionsReminder, parseWhen, plainStopRequest } from '@/lib/reminder-when';
 import { scheduleOf } from './reminder-prompt';
 import { characterService } from './character-service';
@@ -32,10 +32,11 @@ const FOUND_SCHEMA = {
     type: 'object',
     properties: {
         set: { type: 'array', items: { type: 'object', properties: { when: { type: 'string' }, what: { type: 'string' } }, required: ['when', 'what'] } },
+        checkins: { type: 'array', items: { type: 'object', properties: { how: { type: 'string' }, what: { type: 'string' } }, required: ['how', 'what'] } },
         untimed: { type: 'array', items: { type: 'string' } },
         stop: { type: 'array', items: { type: 'string' } },
     },
-    required: ['set', 'untimed', 'stop'],
+    required: ['set', 'checkins', 'untimed', 'stop'],
 };
 
 const MAX_PER_REPLY = 3;
@@ -49,6 +50,59 @@ const TOO_LATE_MS = 24 * 60 * 60 * 1000;
 /** Later than this and the character is told, so the message fits the actual time. */
 const LATE_MS = 20 * 60 * 1000;
 const TICK_MS = 60_000;
+/** A check-in held back this long (quiet hours, the computer was off) is given a new moment instead of going out at once. */
+const STALE_CHECK_IN_MS = 30 * 60_000;
+/** A check-in planned this soon after the user wrote is moved on: they are talking already. */
+const JUST_TALKED_MS = 60 * 60_000;
+
+const PASS_SCHEMA = {
+    type: 'object',
+    properties: { availability: { type: 'string' }, send: { type: 'boolean' }, reason: { type: 'string' } },
+    required: ['availability', 'send', 'reason'],
+};
+
+/** The columns that hold a schedule. */
+function columnsOf(schedule: Schedule) {
+    return {
+        kind: schedule.kind,
+        days: schedule.kind === 'fixed' ? JSON.stringify(schedule.days) : null,
+        time: schedule.kind === 'fixed' ? schedule.time : schedule.kind === 'loose' ? schedule.from : null,
+        at: schedule.kind === 'once' ? schedule.at : null,
+        until: schedule.kind === 'loose' ? schedule.to : null,
+        perDay: schedule.kind === 'loose' ? schedule.perDay : null,
+        hours: schedule.kind === 'silence' ? schedule.hours : null,
+    };
+}
+
+/** When a check-in last went out or was let pass. */
+async function lastRunAt(reminderId: number): Promise<Date | null> {
+    const [run] = await db.select({ sentAt: reminderRuns.sentAt }).from(reminderRuns).where(eq(reminderRuns.reminderId, reminderId)).orderBy(desc(reminderRuns.id)).limit(1);
+    return run ? new Date(run.sentAt) : null;
+}
+
+/** "about 5 hours ago", for the notes the character is given. */
+function ago(ms: number): string {
+    const minutes = Math.round(ms / 60_000);
+    if (minutes < 90) return `about ${Math.max(minutes, 1)} minute${minutes === 1 ? '' : 's'} ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 36) return `about ${hours} hours ago`;
+    return `about ${Math.round(hours / 24)} days ago`;
+}
+
+/** What the character is told when it checks in unprompted. Prompt only, never saved. */
+export function checkInNote(args: { charName: string; userName: string; text: string; schedule: Schedule; now: Date; sinceUserMs: number | null; unanswered: number }): string {
+    const { charName, userName, text, schedule, now, sinceUserMs, unanswered } = args;
+    const lines = [
+        `${userName} has not written just now. ${charName} is sending ${userName} a message on their own, which arrives on ${userName}'s phone.`,
+        `It is ${now.toLocaleDateString('en-US', { weekday: 'long' })}, ${clock(now)}.${sinceUserMs !== null ? ` ${userName} last wrote ${ago(sinceUserMs)}.` : ''}`,
+        `Reason: ${userName} asked ${charName} to check in ${describeSchedule(schedule)}: "${text}". The moment was not planned; ${charName} simply thought of ${userName} now.`,
+    ];
+    if (unanswered > 0) {
+        lines.push(`${charName}'s last ${unanswered === 1 ? 'check-in' : `${unanswered} check-ins`} got no reply. Do not mention that, complain or ask why; keep this one light and easy to leave unanswered.`);
+    }
+    lines.push(`Write the message ${charName} sends now: one to three sentences in ${charName}'s own voice. Pick up something specific from the recent conversation or from ${userName}'s life where it fits, rather than a bare "just checking in". It is a text message, so no narration or actions between asterisks, and do not speak for ${userName}.`);
+    return lines.join('\n');
+}
 
 // One scheduler per process, also across hot reloads and route bundles.
 const state: { running: boolean; timer: ReturnType<typeof setInterval> | null } =
@@ -115,11 +169,17 @@ export const reminderService = {
                 days: schedule?.kind === 'fixed' ? schedule.days : [],
                 time: row.time,
                 at: row.at,
+                perDay: row.perDay,
+                from: row.kind === 'loose' ? row.time : null,
+                to: row.until,
+                hours: row.hours,
+                // A check-in that went unanswered too often waits for the user to write.
+                waiting: !!row.enabled && isCheckIn(row.kind) && !row.nextDueAt,
                 enabled: !!row.enabled,
                 createdBy: row.createdBy,
                 nextDueAt: row.enabled ? row.nextDueAt : null,
                 when: schedule ? describeSchedule(schedule) : '',
-                recent: runs.filter(run => run.reminderId === row.id).slice(0, 7).map(run => ({ id: run.id, sentAt: run.sentAt, doneAt: run.doneAt })),
+                recent: runs.filter(run => run.reminderId === row.id).slice(0, 7).map(run => ({ id: run.id, sentAt: run.sentAt, doneAt: run.doneAt, passed: run.passedReason })),
             };
         });
     },
@@ -133,11 +193,8 @@ export const reminderService = {
         const [row] = await db.insert(reminders).values({
             characterId: data.characterId,
             personaId: data.personaId || 0,
-            kind: schedule.kind,
+            ...columnsOf(schedule),
             text: data.text,
-            days: schedule.kind === 'fixed' ? JSON.stringify(schedule.days) : null,
-            time: schedule.kind === 'fixed' ? schedule.time : null,
-            at: schedule.kind === 'once' ? schedule.at : null,
             createdBy: data.createdBy || 'user',
             sourceMessageId: data.sourceMessageId ?? null,
             nextDueAt: nextDue(schedule, now)?.toISOString() ?? null,
@@ -154,10 +211,8 @@ export const reminderService = {
         const [updated] = await db.update(reminders).set({
             personaId: data.personaId ?? row.personaId,
             text: data.text ?? row.text,
-            kind: schedule?.kind ?? row.kind,
-            days: schedule?.kind === 'fixed' ? JSON.stringify(schedule.days) : null,
-            time: schedule?.kind === 'fixed' ? schedule.time : null,
-            at: schedule?.kind === 'once' ? schedule.at : null,
+            ...(schedule ? columnsOf(schedule) : {}),
+            unanswered: 0,
             enabled,
             stoppedMessageId: enabled ? null : row.stoppedMessageId,
             nextDueAt: schedule && enabled ? nextDue(schedule, now)?.toISOString() ?? null : null,
@@ -176,7 +231,27 @@ export const reminderService = {
         if (!on) return;
         for (const row of await db.select().from(reminders).where(eq(reminders.characterId, characterId))) {
             const schedule = scheduleOf(row);
-            await db.update(reminders).set({ nextDueAt: schedule && row.enabled ? nextDue(schedule, now)?.toISOString() ?? null : null }).where(eq(reminders.id, row.id));
+            await db.update(reminders).set({ unanswered: 0, nextDueAt: schedule && row.enabled ? nextDue(schedule, now)?.toISOString() ?? null : null }).where(eq(reminders.id, row.id));
+        }
+    },
+
+    /**
+     * The user wrote to this character: check-ins that went unanswered count from nothing again,
+     * the clock of "after N hours without a message" restarts, and a check-in that was about
+     * to go out is moved on, since they are talking already.
+     */
+    async userWrote(characterId: number, personaId: number, now = new Date()) {
+        const rows = (await db.select().from(reminders).where(and(eq(reminders.characterId, characterId), eq(reminders.personaId, personaId || 0))))
+            .filter(row => isCheckIn(row.kind));
+        for (const row of rows) {
+            const schedule = scheduleOf(row);
+            let next = row.nextDueAt;
+            if (schedule && row.enabled) {
+                const soon = !!next && new Date(next).getTime() - now.getTime() < JUST_TALKED_MS;
+                if (schedule.kind === 'silence') next = nextDue(schedule, now)?.toISOString() ?? null;
+                else if (!next || row.unanswered > 0 || soon) next = nextDue(schedule, new Date(now.getTime() + (soon ? JUST_TALKED_MS : 0)), { usedAt: await lastRunAt(row.id) })?.toISOString() ?? null;
+            }
+            if (next !== row.nextDueAt || row.unanswered !== 0) await db.update(reminders).set({ unanswered: 0, nextDueAt: next }).where(eq(reminders.id, row.id));
         }
     },
 
@@ -199,6 +274,10 @@ export const reminderService = {
 Look only at ${userName}'s last message and ${charName}'s reply to it, just above. Decide whether a reminder was agreed in them.
 "set": each reminder that ${userName} asked for, or that ${charName} promised, in those two messages, with a time that one of them actually named there. Never choose a time yourself. "After the interview at 2 pm" may be worked out as an hour later, 15:00; picking a time nobody mentioned is not allowed.
   "when" is one of these forms, in 24-hour time: "every day 07:30", "every weekday 07:30", "every mon,wed,fri 18:00", "today 15:00", "tomorrow 15:00", "thursday 14:30", "in 2 hours", "in 30 minutes".
+"checkins": only when ${userName}'s last message itself asks ${charName} to check in on them regularly, or when they go quiet, without a clock time. Each has "how" and "what".
+  "how" is "N times a day" when ${userName} says how often ("once or twice a day" is "2 times a day", "every day" or "daily" is "1 times a day"), or "after N hours quiet" when ${userName} names a stretch of silence ("if you have not heard from me in 6 hours" is "after 6 hours quiet").
+  "what" is a few words on what it is about, such as "see how you are doing".
+  Leave it empty when ${userName} gives neither ("check in on me sometime"; that goes in "untimed"), and when only ${charName} offers to check in.
   "what" is a few words telling ${userName} what it is about, such as "do your squats".
 "untimed": what ${userName} asked to be reminded of without naming any time, a few words each. These are not set.
 "stop": each reminder from the list of reminders ${charName} keeps that ${userName}'s last message asks to stop, cancel or drop, in the words of that list. It counts even if ${charName} hesitated, teased, or said they would still check in.
@@ -210,10 +289,15 @@ Answer with JSON only.`;
         try {
             const data = JSON.parse(raw);
             const text = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
+            // Check-ins come in their own list (the model keeps them apart from timed reminders
+            // far better that way) and join the others here, if they read as a check-in.
+            const checkIns: { when: string; what: string }[] = (Array.isArray(data.checkins) ? data.checkins : [])
+                .map((item: { how?: unknown; what?: unknown }) => ({ when: text(item?.how), what: text(item?.what) || 'check in' }))
+                .filter((item: { when: string }) => isCheckIn(parseWhen(item.when, now)?.kind || ''));
             return {
-                set: (Array.isArray(data.set) ? data.set : []).map((item: { when?: unknown; what?: unknown }) => ({ when: text(item?.when), what: text(item?.what) }))
-                    .filter((item: { when: string; what: string }) => item.when && item.what).slice(0, MAX_PER_REPLY),
-                untimed: (Array.isArray(data.untimed) ? data.untimed : []).map(text).filter(Boolean).slice(0, MAX_PER_REPLY),
+                set: [...(Array.isArray(data.set) ? data.set : []).map((item: { when?: unknown; what?: unknown }) => ({ when: text(item?.when), what: text(item?.what) }))
+                    .filter((item: { when: string; what: string }) => item.when && item.what), ...checkIns].slice(0, MAX_PER_REPLY),
+                untimed: checkIns.length > 0 ? [] : (Array.isArray(data.untimed) ? data.untimed : []).map(text).filter(Boolean).slice(0, MAX_PER_REPLY),
                 // The model may quote a line of the list whole: "Do your squats (every weekday at 7:30 AM)".
                 stop: (Array.isArray(data.stop) ? data.stop : []).map(text).map((line: string) => line.replace(/\s*\([^)]*\)\s*$/, '')).filter(Boolean).slice(0, MAX_PER_REPLY),
             };
@@ -318,7 +402,7 @@ Answer with JSON only.`;
 
     /** The reminder messages in a chat, so the page can show what each was for and a Done button. */
     async runsForSession(sessionId: number) {
-        return await db.select({ runId: reminderRuns.id, messageId: reminderRuns.messageId, doneAt: reminderRuns.doneAt, text: reminders.text })
+        return await db.select({ runId: reminderRuns.id, messageId: reminderRuns.messageId, doneAt: reminderRuns.doneAt, text: reminders.text, kind: reminders.kind })
             .from(reminderRuns).innerJoin(reminders, eq(reminders.id, reminderRuns.reminderId))
             .where(and(eq(reminderRuns.sessionId, sessionId), isNotNull(reminderRuns.messageId)));
     },
@@ -326,9 +410,10 @@ Answer with JSON only.`;
     /**
      * Sends at most one due reminder. Returns what happened, for the log and the tests:
      * 'none' nothing is due, 'quiet' inside quiet hours, 'busy' a chat or another send is going on,
-     * 'skipped' the reminder was too late to be worth sending, 'sent' a message went out.
+     * 'skipped' the reminder was too late to be worth sending or was moved on, 'passed' the
+     * character decided against a check-in, 'sent' a message went out.
      */
-    async tick(now = new Date()): Promise<'off' | 'none' | 'quiet' | 'busy' | 'skipped' | 'sent'> {
+    async tick(now = new Date()): Promise<'off' | 'none' | 'quiet' | 'busy' | 'skipped' | 'passed' | 'sent'> {
         if (!CONFIG.REMINDERS) return 'off';
         if (state.running) return 'busy';
         const [due] = await db.select({ reminder: reminders }).from(reminders)
@@ -347,10 +432,21 @@ Answer with JSON only.`;
         }
     },
 
-    async deliver(row: ReminderRow, now: Date): Promise<'skipped' | 'sent'> {
+    async deliver(row: ReminderRow, now: Date): Promise<'skipped' | 'passed' | 'sent'> {
         const schedule = scheduleOf(row);
         const due = new Date(row.nextDueAt || now.toISOString());
-        const next = schedule ? nextDue(schedule, now)?.toISOString() ?? null : null;
+        const checkIn = isCheckIn(row.kind);
+        // For a check-in, what comes next depends on whether this one goes out; worked out below.
+        const next = schedule && !checkIn ? nextDue(schedule, now)?.toISOString() ?? null : null;
+        if (schedule && checkIn && (row.unanswered >= MAX_UNANSWERED || now.getTime() - due.getTime() > STALE_CHECK_IN_MS)) {
+            // Unanswered too often: wait for the user. Held back (quiet hours, computer off): a
+            // new moment rather than a burst of messages the minute quiet hours end.
+            const again = row.unanswered >= MAX_UNANSWERED ? null
+                : schedule.kind === 'silence' ? new Date(now.getTime() + (5 + Math.floor(Math.random() * 40)) * 60_000)
+                    : nextDue(schedule, now, { usedAt: await lastRunAt(row.id) });
+            await db.update(reminders).set({ nextDueAt: again?.toISOString() ?? null }).where(eq(reminders.id, row.id));
+            return 'skipped';
+        }
         const character = await characterService.getById(row.characterId);
         if (!schedule || !character || now.getTime() - due.getTime() > TOO_LATE_MS) {
             await db.update(reminders).set({ nextDueAt: next }).where(eq(reminders.id, row.id));
@@ -359,7 +455,7 @@ Answer with JSON only.`;
         }
         // Turns that went by unsent (the computer was off, or quiet hours) are covered by this one message.
         let missed = 1;
-        for (let at = nextDue(schedule, due); at && at.getTime() <= now.getTime() && missed < 30; at = nextDue(schedule, at)) missed++;
+        for (let at = schedule.kind === 'fixed' ? nextDue(schedule, due) : null; at && at.getTime() <= now.getTime() && missed < 30; at = nextDue(schedule, at)) missed++;
 
         const persona = row.personaId ? await personaService.getById(row.personaId) : null;
         const userName = persona?.name || 'User';
@@ -372,7 +468,12 @@ Answer with JSON only.`;
 
         const recent = await db.select({ doneAt: reminderRuns.doneAt }).from(reminderRuns)
             .where(eq(reminderRuns.reminderId, row.id)).orderBy(desc(reminderRuns.id)).limit(5);
-        const note = reachOutNote({ charName: character.name, userName, text: row.text, schedule, due, now, missed, recent });
+        const lastUser = [...history].reverse().find(message => message.role === 'user');
+        const sinceUser = lastUser?.createdAt ? now.getTime() - new Date(`${lastUser.createdAt.replace(' ', 'T')}Z`).getTime() : NaN;
+        const sinceUserMs = Number.isFinite(sinceUser) && sinceUser >= 0 ? sinceUser : null;
+        const note = checkIn
+            ? checkInNote({ charName: character.name, userName, text: row.text, schedule, now, sinceUserMs, unanswered: row.unanswered })
+            : reachOutNote({ charName: character.name, userName, text: row.text, schedule, due, now, missed, recent });
 
         let content = '';
         let promptUsed: string | undefined;
@@ -382,17 +483,32 @@ Answer with JSON only.`;
                 lorebookNames: resolveLorebookNames(undefined, session, character),
                 numPredict: 120, model: CONFIG.OLLAMA_CHAT_MODEL, webSearch: false, reachOut: note,
             });
+            if (checkIn) {
+                const reason = await this.passes({ messages: built.messages, numCtx: built.numCtx, charName: character.name, userName, now, sinceUserMs, lastSaid: lastUser?.content.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\s+/g, ' ').trim().slice(0, 400) });
+                if (reason !== null) {
+                    await db.insert(reminderRuns).values({ reminderId: row.id, dueAt: due.toISOString(), sentAt: now.toISOString(), sessionId: session.id, passedReason: reason });
+                    await db.update(reminders).set({ nextDueAt: nextDue(schedule, now, { unanswered: row.unanswered, usedAt: now })?.toISOString() ?? null }).where(eq(reminders.id, row.id));
+                    Logger.info(`[Reminders] ${character.name.trim()} let check-in ${row.id} pass: ${reason}`);
+                    return 'passed';
+                }
+            }
             const raw = await llmService.chat(CONFIG.OLLAMA_CHAT_MODEL, built.messages, {
                 temperature: session.longTemperature ?? 1.0, top_p: 0.9, top_k: 40, min_p: 0.05,
                 num_predict: 120, num_ctx: built.numCtx, stop: [`\n${userName}:`],
             });
             // A picture tag would start an image job nobody asked for.
-            content = finalizeResponse(raw.replace(/\[GENERATE_IMAGE:[^\]]*\]?/g, ''), character.name, 400).trim();
+            // It is a text message: stage directions between asterisks, which the model adds anyway, are dropped.
+            content = finalizeResponse(raw.replace(/\[GENERATE_IMAGE:[^\]]*\]?/g, ''), character.name, 400).replace(/\*[^*\n]{3,}\*/g, ' ').replace(/[ \t]{2,}/g, ' ').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
             promptUsed = JSON.stringify({ messages: built.messages, breakdown: built.breakdown, model: CONFIG.OLLAMA_CHAT_MODEL, contextLimit: built.numCtx });
         } catch (error) {
             Logger.warn(`[Reminders] The model could not write reminder ${row.id}; sending it plainly.`, error);
         }
         // A reminder the user asked for goes out even when the model is unavailable.
+        if (!content && checkIn) {
+            // Nobody is waiting for a check-in: without the model it simply moves on.
+            await db.update(reminders).set({ nextDueAt: nextDue(schedule, now, { unanswered: row.unanswered, usedAt: now })?.toISOString() ?? null }).where(eq(reminders.id, row.id));
+            return 'skipped';
+        }
         if (!content) content = `Reminder: ${row.text}`;
         noteChatActivity();
 
@@ -400,13 +516,47 @@ Answer with JSON only.`;
         const [run] = await db.insert(reminderRuns).values({
             reminderId: row.id, dueAt: due.toISOString(), sentAt: now.toISOString(), sessionId: session.id, messageId: message.id,
         }).returning();
-        await db.update(reminders).set({ nextDueAt: next }).where(eq(reminders.id, row.id));
+        if (checkIn) {
+            // Every check-in of this character for this persona counts it, so two rules back off together.
+            const unanswered = row.unanswered + 1;
+            const pair = (await db.select().from(reminders).where(and(eq(reminders.characterId, row.characterId), eq(reminders.personaId, row.personaId))))
+                .filter(other => isCheckIn(other.kind));
+            for (const other of pair) await db.update(reminders).set({ unanswered: other.unanswered + 1 }).where(eq(reminders.id, other.id));
+            await db.update(reminders).set({ nextDueAt: nextDue(schedule, now, { unanswered, usedAt: now })?.toISOString() ?? null }).where(eq(reminders.id, row.id));
+        } else {
+            await db.update(reminders).set({ nextDueAt: next }).where(eq(reminders.id, row.id));
+        }
 
         const pushed = await pushService.send({
-            title: character.name.trim(), body: preview(content), url: `/chat/${character.id}`, tag: `reminder-${row.id}`, runId: run.id, sessionId: session.id,
+            // A check-in has nothing to mark as done, so its notification gets no Done button.
+            title: character.name.trim(), body: preview(content), url: `/chat/${character.id}`, tag: `reminder-${row.id}`, ...(checkIn ? {} : { runId: run.id }), sessionId: session.id,
         });
-        Logger.info(`[Reminders] ${character.name.trim()} sent reminder ${row.id} to ${userName} (${pushed.sent} device${pushed.sent === 1 ? '' : 's'} notified)`);
+        Logger.info(`[Reminders] ${character.name.trim()} sent ${checkIn ? 'check-in' : 'reminder'} ${row.id} to ${userName} (${pushed.sent} device${pushed.sent === 1 ? '' : 's'} notified)`);
         return 'sent';
+    },
+
+    /**
+     * "She may pass": asks the model whether this check-in should go out now. Returns the reason
+     * for letting it pass, or null to send. Sends when in doubt or when the answer cannot be read.
+     */
+    async passes(args: { messages: ChatMessage[]; numCtx: number; charName: string; userName: string; now: Date; sinceUserMs: number | null; lastSaid?: string }): Promise<string | null> {
+        const { charName, userName, now } = args;
+        const question = `[Out of the story. Answer as a careful assistant, not as ${charName}.]
+${charName} is about to send ${userName} the unprompted check-in described above. It is ${now.toLocaleDateString('en-US', { weekday: 'long' })}, ${clock(now)}.${args.sinceUserMs !== null ? ` ${userName} last wrote ${ago(args.sinceUserMs)}.` : ''}${args.lastSaid ? `\n${userName}'s last message was: "${args.lastSaid}"` : ''}
+Answer three things, in this order.
+"availability": what ${userName} said, in the last messages of the conversation, about being busy, asleep, away, unreachable or wanting to be left alone, and until when. Write "nothing said" if there is nothing of the kind.
+"send": false if, going by that, the present moment falls inside a time ${userName} said they are busy or away, or ${userName} asked for space and has not written since. true in every other case, also when what ${userName} mentioned is already over, and also when there is simply nothing new to say.
+"reason": a few words, such as "said he is in meetings until five".
+Answer with JSON only.`;
+        try {
+            const raw = await llmService.chat(CONFIG.OLLAMA_CHAT_MODEL, fitToWindow([...args.messages, { role: 'user', content: question }], args.numCtx, 140),
+                { temperature: 0, num_predict: 140, num_ctx: args.numCtx, format: PASS_SCHEMA });
+            const data = JSON.parse(raw);
+            if (data.send !== false) return null;
+            return (typeof data.reason === 'string' && data.reason.replace(/\s+/g, ' ').trim().slice(0, 200)) || 'no reason given';
+        } catch {
+            return null;
+        }
     },
 
     /** Checks the ledgers once a minute. */

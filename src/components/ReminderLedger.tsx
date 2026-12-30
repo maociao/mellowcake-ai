@@ -3,19 +3,29 @@
 import { useCallback, useEffect, useState } from 'react';
 import { NotificationSetup } from './NotificationSetup';
 
+// 'loose' and 'silence' are check-ins: no set time, and the character may let one pass.
+type Kind = 'fixed' | 'once' | 'loose' | 'silence';
+const KIND_LABELS: Record<Kind, string> = { fixed: 'Repeats', once: 'Once', loose: 'During the day', silence: 'When I go quiet' };
+const isCheckIn = (kind: Kind) => kind === 'loose' || kind === 'silence';
+
 interface Reminder {
     id: number;
     personaId: number;
-    kind: 'fixed' | 'once';
+    kind: Kind;
     text: string;
     days: number[];
     time: string | null;
     at: string | null;
+    perDay: number | null;
+    from: string | null;
+    to: string | null;
+    hours: number | null;
+    waiting: boolean;
     enabled: boolean;
     createdBy: string;
     nextDueAt: string | null;
     when: string;
-    recent: { id: number; sentAt: string; doneAt: string | null }[];
+    recent: { id: number; sentAt: string; doneAt: string | null; passed: string | null }[];
 }
 
 interface QuietHours { enabled: boolean; start: string; end: string }
@@ -23,10 +33,14 @@ interface QuietHours { enabled: boolean; start: string; end: string }
 interface Draft {
     id: number | null;
     text: string;
-    kind: 'fixed' | 'once';
+    kind: Kind;
     days: number[];
     time: string;
     at: string;
+    perDay: number;
+    from: string;
+    to: string;
+    hours: number;
     personaId: number;
 }
 
@@ -106,19 +120,23 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
 
     const newDraft = (): Draft => ({
         id: null, text: '', kind: 'fixed', days: WEEKDAYS, time: '07:30',
-        at: localInput(new Date(Date.now() + 60 * 60 * 1000)), personaId: personaId || 0,
+        at: localInput(new Date(Date.now() + 60 * 60 * 1000)), perDay: 1, from: '09:00', to: '21:00', hours: 8, personaId: personaId || 0,
     });
 
     const edit = (r: Reminder): Draft => ({
         id: r.id, text: r.text, kind: r.kind, days: r.days.length ? r.days : WEEKDAYS, time: r.time || '07:30',
-        at: localInput(r.at ? new Date(r.at) : new Date(Date.now() + 60 * 60 * 1000)), personaId: r.personaId,
+        at: localInput(r.at ? new Date(r.at) : new Date(Date.now() + 60 * 60 * 1000)),
+        perDay: r.perDay || 1, from: r.from || '09:00', to: r.to || '21:00', hours: r.hours || 8, personaId: r.personaId,
     });
 
     const saveDraft = async () => {
         if (!draft) return;
         const body = {
             characterId, personaId: draft.personaId, text: draft.text, kind: draft.kind,
-            ...(draft.kind === 'fixed' ? { days: draft.days, time: draft.time } : { at: draft.at ? new Date(draft.at).toISOString() : '' }),
+            ...(draft.kind === 'fixed' ? { days: draft.days, time: draft.time }
+                : draft.kind === 'once' ? { at: draft.at ? new Date(draft.at).toISOString() : '' }
+                    : draft.kind === 'loose' ? { perDay: draft.perDay, from: draft.from, to: draft.to }
+                        : { hours: draft.hours }),
         };
         const ok = draft.id === null
             ? await send('/api/reminders', 'POST', body)
@@ -144,7 +162,7 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                 <div className="min-w-0">
                     <div className="text-sm font-medium text-gray-200">{name} can message me</div>
                     <div className="text-xs text-gray-400">
-                        {reachOut ? `${name} writes to you when a reminder below is due.` : `Off: ${name} never writes first, and the reminders below wait.`}
+                        {reachOut ? `${name} writes to you when a reminder below is due, or to check in.` : `Off: ${name} never writes first, and the reminders below wait.`}
                     </div>
                 </div>
                 <button
@@ -167,8 +185,8 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
             {/* The ledger */}
             <div>
                 <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-sm font-semibold text-gray-300">Reminders</h3>
-                    {!draft && <button type="button" onClick={() => setDraft(newDraft())} className="px-3 py-1.5 rounded text-sm bg-blue-600 hover:bg-blue-500 text-white">Add a reminder</button>}
+                    <h3 className="text-sm font-semibold text-gray-300">Reminders and check-ins</h3>
+                    {!draft && <button type="button" onClick={() => setDraft(newDraft())} className="px-3 py-1.5 rounded text-sm bg-blue-600 hover:bg-blue-500 text-white">Add</button>}
                 </div>
 
                 {reminders.length === 0 && !draft && (
@@ -186,7 +204,12 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                                         {r.createdBy === 'chat' && ' · set in a chat'}
                                     </div>
                                     <div className="text-xs text-gray-400 mt-0.5">
-                                        {!r.enabled ? 'Paused' : r.nextDueAt ? `Next: ${shortWhen(r.nextDueAt)}` : 'Finished'}
+                                        {!r.enabled ? 'Paused'
+                                            : r.waiting ? `Waiting until you write to ${name}: the last check-ins went unanswered`
+                                                : !r.nextDueAt ? 'Finished'
+                                                    // The moment of a check-in is not announced; that is the point of it.
+                                                    : isCheckIn(r.kind) ? `Next: ${new Date(r.nextDueAt).toDateString() === new Date().toDateString() ? 'later today' : new Date(r.nextDueAt).toLocaleDateString('en-US', { weekday: 'long' })}`
+                                                        : `Next: ${shortWhen(r.nextDueAt)}`}
                                     </div>
                                 </div>
                                 <div className="flex shrink-0 gap-1 text-xs">
@@ -195,17 +218,22 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                                     <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Delete the reminder "${r.text}" and its history?`)) void send(`/api/reminders/${r.id}`, 'DELETE'); }} className="px-2 py-1 rounded bg-gray-600 hover:bg-red-600 text-white">Delete</button>
                                 </div>
                             </div>
+                            {r.recent[0]?.passed && (
+                                <div className="mt-2 text-xs text-gray-400">{name} let the last one pass ({shortWhen(r.recent[0].sentAt)}): {r.recent[0].passed}</div>
+                            )}
                             {r.recent.length > 0 && (
                                 <div className="mt-2 flex items-center gap-1.5 text-xs text-gray-400">
                                     <span>Recent:</span>
                                     {[...r.recent].reverse().map(run => (
                                         <span
                                             key={run.id}
-                                            title={`${shortWhen(run.sentAt)}: ${run.doneAt ? 'done' : 'not marked done'}`}
-                                            className={`inline-block h-3 w-3 rounded-full ${run.doneAt ? 'bg-green-500' : 'border border-gray-400'}`}
+                                            title={`${shortWhen(run.sentAt)}: ${run.passed ? `let pass (${run.passed})` : isCheckIn(r.kind) ? 'sent' : run.doneAt ? 'done' : 'not marked done'}`}
+                                            className={`inline-block h-3 w-3 rounded-full ${run.passed ? 'border border-dashed border-gray-500' : isCheckIn(r.kind) ? 'bg-blue-400' : run.doneAt ? 'bg-green-500' : 'border border-gray-400'}`}
                                         />
                                     ))}
-                                    <span>{r.recent.filter(run => run.doneAt).length} of {r.recent.length} done</span>
+                                    {isCheckIn(r.kind)
+                                        ? <span>{r.recent.filter(run => !run.passed).length} sent{r.recent.some(run => run.passed) ? `, ${r.recent.filter(run => run.passed).length} let pass` : ''}</span>
+                                        : <span>{r.recent.filter(run => run.doneAt).length} of {r.recent.length} done</span>}
                                 </div>
                             )}
                         </li>
@@ -215,14 +243,14 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                 {draft && (
                     <form onSubmit={e => { e.preventDefault(); void saveDraft(); }} className="mt-3 bg-gray-700/40 border border-gray-600 rounded p-3 space-y-3">
                         <div>
-                            <label htmlFor="reminder-text" className="block text-xs font-medium text-gray-400 mb-1">What should {name} remind you of?</label>
-                            <input id="reminder-text" autoFocus maxLength={300} value={draft.text} onChange={e => setDraft({ ...draft, text: e.target.value })} placeholder="Do your squats" className={`${field} w-full`} />
+                            <label htmlFor="reminder-text" className="block text-xs font-medium text-gray-400 mb-1">{isCheckIn(draft.kind) ? `What should ${name} check in about?` : `What should ${name} remind you of?`}</label>
+                            <input id="reminder-text" autoFocus maxLength={300} value={draft.text} onChange={e => setDraft({ ...draft, text: e.target.value })} placeholder={isCheckIn(draft.kind) ? 'See how my day is going' : 'Do your squats'} className={`${field} w-full`} />
                         </div>
 
-                        <div className="flex gap-2 text-sm">
-                            {(['fixed', 'once'] as const).map(kind => (
+                        <div className="flex flex-wrap gap-2 text-sm">
+                            {(['fixed', 'once', 'loose', 'silence'] as const).map(kind => (
                                 <button key={kind} type="button" aria-pressed={draft.kind === kind} onClick={() => setDraft({ ...draft, kind })} className={`px-3 py-1.5 rounded ${draft.kind === kind ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300'}`}>
-                                    {kind === 'fixed' ? 'Repeats' : 'Once'}
+                                    {KIND_LABELS[kind]}
                                 </button>
                             ))}
                         </div>
@@ -250,6 +278,37 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                                     <input id="reminder-time" type="time" required value={draft.time} onChange={e => setDraft({ ...draft, time: e.target.value })} className={field} />
                                 </div>
                             </>
+                        ) : draft.kind === 'loose' ? (
+                            <div className="space-y-2">
+                                <div className="flex flex-wrap items-end gap-3">
+                                    <div>
+                                        <label htmlFor="reminder-per-day" className="block text-xs font-medium text-gray-400 mb-1">How often</label>
+                                        <select id="reminder-per-day" value={draft.perDay} onChange={e => setDraft({ ...draft, perDay: Number(e.target.value) })} className={field}>
+                                            <option value={1}>About once a day</option>
+                                            <option value={2}>About twice a day</option>
+                                            <option value={3}>About three times a day</option>
+                                            <option value={4}>About four times a day</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label htmlFor="reminder-from" className="block text-xs font-medium text-gray-400 mb-1">Between</label>
+                                        <input id="reminder-from" type="time" required value={draft.from} onChange={e => setDraft({ ...draft, from: e.target.value })} className={field} />
+                                    </div>
+                                    <div>
+                                        <label htmlFor="reminder-to" className="block text-xs font-medium text-gray-400 mb-1">and</label>
+                                        <input id="reminder-to" type="time" required value={draft.to} onChange={e => setDraft({ ...draft, to: e.target.value })} className={field} />
+                                    </div>
+                                </div>
+                                <p className="text-xs text-gray-500">The app picks a different moment each time, and {name} may let one pass when it is a bad time. Each check-in you leave unanswered doubles the wait; after three, {name} waits until you write.</p>
+                            </div>
+                        ) : draft.kind === 'silence' ? (
+                            <div className="space-y-2">
+                                <div>
+                                    <label htmlFor="reminder-hours" className="block text-xs font-medium text-gray-400 mb-1">After how many hours without a message from you</label>
+                                    <input id="reminder-hours" type="number" required min={1} max={336} step={0.5} value={draft.hours} onChange={e => setDraft({ ...draft, hours: Number(e.target.value) })} className={`${field} w-24`} />
+                                </div>
+                                <p className="text-xs text-gray-500">Counted from your last message to {name}. Quiet hours still apply, and {name} may let one pass when it is a bad time. Each check-in you leave unanswered doubles the wait; after three, {name} waits until you write.</p>
+                            </div>
                         ) : (
                             <div>
                                 <label htmlFor="reminder-at" className="block text-xs font-medium text-gray-400 mb-1">When</label>

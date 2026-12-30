@@ -74,3 +74,45 @@ describe('describeSchedule', () => {
         expect(describeSchedule({ kind: 'fixed', days: [2, 4], time: '12:05' })).toBe('every Tuesday, Thursday at 12:05 PM');
     });
 });
+
+describe('check-ins', () => {
+    const twice = { kind: 'loose' as const, perDay: 2, from: '09:00', to: '21:00' };
+    const quiet = { kind: 'silence' as const, hours: 6 };
+
+    it('places a check-in in the next part of the day, at the point the dice pick', () => {
+        expect(nextDue(twice, at(4, 8), { random: () => 0 })).toEqual(at(4, 9));
+        expect(nextDue(twice, at(4, 8), { random: () => 0.5 })).toEqual(at(4, 12));
+        // Too little is left of the morning part: the afternoon one.
+        expect(nextDue(twice, at(4, 14, 50), { random: () => 0 })).toEqual(at(4, 15));
+        expect(nextDue(twice, at(4, 20, 55), { random: () => 0 })).toEqual(at(5, 9));
+    });
+
+    it('uses a part of the day once', () => {
+        expect(nextDue(twice, at(4, 10), { random: () => 0, usedAt: at(4, 10) })).toEqual(at(4, 15));
+        expect(nextDue(twice, at(4, 10), { random: () => 0 })).toEqual(at(4, 10, 10));
+    });
+
+    it('skips one part, then three, when check-ins go unanswered, and then stops', () => {
+        const sent = { random: () => 0, usedAt: at(4, 10) };
+        expect(nextDue(twice, at(4, 10), { ...sent, unanswered: 1 })).toEqual(at(5, 9));
+        expect(nextDue(twice, at(4, 10), { ...sent, unanswered: 2 })).toEqual(at(6, 9));
+        expect(nextDue(twice, at(4, 10), { ...sent, unanswered: 3 })).toBeNull();
+    });
+
+    it('waits the hours asked, doubling when unanswered', () => {
+        expect(nextDue(quiet, at(4, 10), { random: () => 0 })).toEqual(at(4, 16));
+        expect(nextDue(quiet, at(4, 10), { random: () => 1 })).toEqual(at(4, 16, 36));
+        expect(nextDue(quiet, at(4, 10), { random: () => 0, unanswered: 1 })).toEqual(at(4, 22));
+        expect(nextDue(quiet, at(4, 10), { random: () => 0, unanswered: 2 })).toEqual(at(5, 10));
+        expect(nextDue(quiet, at(4, 10), { unanswered: 3 })).toBeNull();
+    });
+
+    it('describes and checks them', () => {
+        expect(describeSchedule(twice)).toBe('about twice a day, at some point between 9:00 AM and 9:00 PM');
+        expect(describeSchedule(quiet)).toBe('after 6 hours without a message');
+        expect(parseSchedule({ kind: 'loose', perDay: 2, from: '09:00', to: '21:00' })).toEqual(twice);
+        expect(parseSchedule({ kind: 'silence', hours: 6 })).toEqual(quiet);
+        expect(typeof parseSchedule({ kind: 'loose', perDay: 0, from: '09:00', to: '21:00' })).toBe('string');
+        expect(typeof parseSchedule({ kind: 'silence', hours: 1000 })).toBe('string');
+    });
+});

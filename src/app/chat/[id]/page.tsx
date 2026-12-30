@@ -102,10 +102,10 @@ export default function ChatPage() {
     const [allCharacters, setAllCharacters] = useState<CharacterDetails[]>([]);
     const [messages, setMessages] = useState<Message[]>([]);
     // Messages a character sent because of a reminder, by message id.
-    const [reminderRuns, setReminderRuns] = useState<Record<number, { runId: number; text: string; doneAt: string | null }>>({});
+    const [reminderRuns, setReminderRuns] = useState<Record<number, { runId: number; text: string; doneAt: string | null; checkIn: boolean }>>({});
     const takeReminderRuns = (list: unknown) => {
-        const byMessage: Record<number, { runId: number; text: string; doneAt: string | null }> = {};
-        if (Array.isArray(list)) for (const run of list) if (run?.messageId) byMessage[run.messageId] = { runId: run.runId, text: run.text, doneAt: run.doneAt ?? null };
+        const byMessage: Record<number, { runId: number; text: string; doneAt: string | null; checkIn: boolean }> = {};
+        if (Array.isArray(list)) for (const run of list) if (run?.messageId) byMessage[run.messageId] = { runId: run.runId, text: run.text, doneAt: run.doneAt ?? null, checkIn: run.kind === 'loose' || run.kind === 'silence' };
         setReminderRuns(byMessage);
     };
     // What a reply did to the character's reminders (set one, paused one), by message id.
@@ -2412,6 +2412,8 @@ export default function ChatPage() {
                                     // Sent because of a reminder: say which, and let it be ticked off.
                                     const run = msg.id ? reminderRuns[msg.id] : undefined;
                                     if (!run) return null;
+                                    // A check-in has nothing to tick off.
+                                    if (run.checkIn) return <div className="mt-2 pt-2 border-t border-white/10 text-xs text-white/60">Check-in: {run.text}</div>;
                                     return (
                                         <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/60">
                                             <span className="min-w-0 break-words">Reminder: {run.text}</span>
@@ -2433,7 +2435,7 @@ export default function ChatPage() {
                                             {note.action === 'set' && <>{character.name.trim()} set a reminder: <span className="text-white/80">{note.text}</span>, {note.when}</>}
                                             {note.action === 'stopped' && <>{character.name.trim()} paused the reminder: <span className="text-white/80">{note.text}</span></>}
                                             {note.action === 'unclear' && <>{character.name.trim()} meant to change a reminder (“{note.text}”) but it was not clear enough to act on. Nothing was changed; you can do it on the Reminders tab.</>}
-                                            {note.action === 'untimed' && <>No reminder was set for “{note.text}”: it needs a day and a time. Say when, or add it on the Reminders tab.</>}
+                                            {note.action === 'untimed' && <>Nothing was set for “{note.text}”: a reminder needs a day and a time, a check-in how often. Say when, or add it on the Reminders tab.</>}
                                             {note.action === 'full' && <>The reminder “{note.text}” was not added: the list is full.</>}
                                         </span>
                                         {(note.action === 'set' || note.action === 'stopped') && (

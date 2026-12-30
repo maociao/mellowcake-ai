@@ -4,9 +4,9 @@
  * server asks the model a separate question with a fixed answer format (see
  * reminderService.detect). These helpers decide when to ask and read the "when" it answers.
  */
-import type { Schedule } from './reminder-schedule';
+import { MAX_PER_DAY, MAX_SILENCE_HOURS, type Schedule } from './reminder-schedule';
 
-const ASKED = /\bremind(?:er|ers|ing)?\b|\bcheck[- ]?in\b|\bcheck (?:on|up on|in on|with) me\b|\b(?:text|message|ping|nudge|wake|call|write) me\b|\bdon'?t let me forget\b|\bmake sure i\b|\bhold me (?:to|accountable)\b/i;
+const ASKED = /\bremind(?:er|ers|ing)?\b|\bcheck[- ]?in\b|\bcheck (?:on|up on|in on|with) me\b|\b(?:text|message|ping|nudge|wake|call|write) me\b|\bdon'?t let me forget\b|\bmake sure i\b|\bhaven'?t heard from me\b|\bnot heard from me\b|\bhold me (?:to|accountable)\b/i;
 const PROMISED = /\bremind(?:er|ers|ing)?\b|\bi(?:'ll| will| am going to|'m going to) (?:check(?: in| on| up)?|text|message|ping|nudge|wake|ask you|make sure)\b/i;
 
 /** Whether a turn is worth the extra question: the user asked for something, or the reply promised it. */
@@ -28,6 +28,11 @@ export function plainStopRequest(userText: string): string | null {
 
 /** Until this hour of the night, "tomorrow" is taken to mean the coming morning. */
 const LATE_NIGHT_UNTIL = 4;
+
+const NUMBER_WORDS: Record<string, number> = { a: 1, an: 1, one: 1, once: 1, two: 2, twice: 2, 'a couple': 2, 'a couple of': 2, three: 3, thrice: 3, 'a few': 3, four: 4, six: 6, twelve: 12 };
+/** The hours a check-in asked for in a chat falls between; they can be changed on the Reminders tab. */
+export const CHECK_IN_FROM = '09:00';
+export const CHECK_IN_TO = '21:00';
 
 const DAY_WORDS: Record<string, number> = {
     sun: 0, sunday: 0, sundays: 0, mon: 1, monday: 1, mondays: 1, tue: 2, tues: 2, tuesday: 2, tuesdays: 2,
@@ -66,6 +71,19 @@ const YEAR_MS = 366 * 24 * 60 * 60 * 1000;
 export function parseWhen(input: string, now: Date): Schedule | null {
     const text = (input || '').toLowerCase().replace(/[,;/&]+/g, ' ').replace(/\band\b|\bat\b|\bon\b/g, ' ').replace(/\s+/g, ' ').trim();
     if (!text) return null;
+
+    // Check-ins without a clock time: so many a day, or after so many hours of quiet.
+    const quiet = /\b(\d{1,3}(?:\.5)?|an?|one|two|three|six|twelve) ?(hours?|hrs?|days?)\b.*\b(quiet|silen(?:ce|t)|without|not heard|haven'?t heard|no (?:word|message|contact|reply))\b/.exec(text);
+    if (quiet) {
+        const count = NUMBER_WORDS[quiet[1]] ?? Number(quiet[1]);
+        const hours = count * (quiet[2].startsWith('d') ? 24 : 1);
+        return hours >= 1 && hours <= MAX_SILENCE_HOURS ? { kind: 'silence', hours } : null;
+    }
+    const often = /\b(\d|once|twice|thrice|one|two|three|four|a couple(?: of)?|a few) ?(?:x|times?)? ?(?:a|per|each|every) ?day\b/.exec(text);
+    if (often && !/\d{1,2}(?::\d{2}| ?[ap]m)/.test(text.replace(often[0], ''))) {
+        const perDay = NUMBER_WORDS[often[1]] ?? Number(often[1]);
+        return perDay >= 1 && perDay <= MAX_PER_DAY ? { kind: 'loose', perDay, from: CHECK_IN_FROM, to: CHECK_IN_TO } : null;
+    }
 
     // A stretch of time from now.
     const span = /\bin (\d{1,3}|an?) ?(minutes?|mins?|hours?|hrs?|days?)\b/.exec(text);

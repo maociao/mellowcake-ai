@@ -63,6 +63,8 @@ export async function POST(request: NextRequest) {
         // Saved at once, pictures included, so nothing is lost if describing them fails or takes long.
         const undescribed = pictures.map(address => ({ address, description: '' }));
         let userMsg = passTurn ? null : (await chatService.addMessage(sessionId, 'user', withPictures(text, undescribed), undefined, userName, callMode))[0];
+        // Writing to a character answers its check-ins: they stop backing off.
+        if (userMsg) void reminderService.userWrote(character.id, persona?.id || 0).catch(error => Logger.warn('[Reminders] Could not note that the user wrote:', error));
         let history = await chatService.getMessages(sessionId);
         if (passTurn && history.length === 0) {
             return new NextResponse('Nothing to continue from', { status: 400 });

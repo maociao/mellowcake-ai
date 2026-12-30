@@ -25,7 +25,7 @@ async function newChat(canReachOut = true) {
  * The chat model writes `reply`; asked afterwards what was agreed, it answers `found`.
  * Returns the prompts of the replies and the questions it was asked.
  */
-function chatModel(reply: string, found: { set?: { when: string; what: string }[]; untimed?: string[]; stop?: string[] } = {}) {
+function chatModel(reply: string, found: { set?: { when: string; what: string }[]; checkins?: { how: string; what: string }[]; untimed?: string[]; stop?: string[] } = {}) {
     const prompts: string[] = [];
     const questions: string[] = [];
     vi.spyOn(llmService, 'chatStream').mockImplementation(async function* (_model, messages) {
@@ -34,7 +34,7 @@ function chatModel(reply: string, found: { set?: { when: string; what: string }[
     });
     vi.spyOn(llmService, 'chat').mockImplementation(async (_model, messages) => {
         questions.push(messages.map(m => m.content).join('\n'));
-        return JSON.stringify({ set: [], untimed: [], stop: [], ...found });
+        return JSON.stringify({ set: [], checkins: [], untimed: [], stop: [], ...found });
     });
     return { prompts, questions };
 }
@@ -94,6 +94,23 @@ describe('setting a reminder by asking in a chat', () => {
         chatModel('Fine, I will stop.', { untimed: ['call mum'] });
         const data = await say(session.id, persona.id, 'Stop reminding me about that.');
         expect(data.reminderNotes).toEqual([]);
+    });
+
+    it('sets up a check-in when asked how often or after how long', async () => {
+        const { character, persona, session } = await newChat();
+        chatModel('Of course I will check in on you.', { checkins: [{ how: '2 times a day', what: 'see how you are doing' }], untimed: ['check in on me'] });
+        const first = await say(session.id, persona.id, 'Check in on me once or twice a day, would you?');
+        expect(first.reminderNotes).toMatchObject([{ action: 'set', text: 'see how you are doing', when: 'about twice a day, at some point between 9:00 AM and 9:00 PM' }]);
+
+        chatModel('I will check on you.', { checkins: [{ how: 'after 6 hours quiet', what: 'check on you' }, { how: 'whenever', what: 'ignored' }] });
+        const second = await say(session.id, persona.id, 'If you have not heard from me in 6 hours, check on me.');
+        expect(second.reminderNotes).toMatchObject([{ action: 'set', when: 'after 6 hours without a message' }]);
+
+        const rows = await ledger(character.id);
+        expect(rows.map(row => row.kind)).toEqual(['loose', 'silence']);
+        expect(rows[0]).toMatchObject({ perDay: 2, time: '09:00', until: '21:00', createdBy: 'chat' });
+        expect(rows[1].hours).toBe(6);
+        expect(rows.every(row => row.nextDueAt)).toBe(true);
     });
 
     it('sets nothing when the time cannot be read, and says so', async () => {

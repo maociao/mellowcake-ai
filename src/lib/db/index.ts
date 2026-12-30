@@ -103,6 +103,11 @@ function ensureSchema() {
     `);
     addColumn('reminders', 'source_message_id', 'integer');
     addColumn('reminders', 'stopped_message_id', 'integer');
+    addColumn('reminders', 'until', 'text');
+    addColumn('reminders', 'per_day', 'integer');
+    addColumn('reminders', 'hours', 'real');
+    addColumn('reminders', 'unanswered', 'integer NOT NULL DEFAULT 0');
+    addColumn('reminder_runs', 'passed_reason', 'text');
     addColumn('character_looks', 'outfit', 'text');
     addColumn('character_looks', 'scene', 'text');
     addColumn('character_looks', 'pose', 'text');

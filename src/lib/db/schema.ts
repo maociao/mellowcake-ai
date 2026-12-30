@@ -191,11 +191,15 @@ export const reminders = sqliteTable('reminders', {
     id: integer('id').primaryKey({ autoIncrement: true }),
     characterId: integer('character_id').references(() => characters.id, { onDelete: 'cascade' }).notNull(),
     personaId: integer('persona_id').default(0).notNull(), // 0 = no persona
-    // 'fixed' repeats on weekdays at a time of day; 'once' fires a single time.
+    // 'fixed' repeats on weekdays at a time of day; 'once' fires a single time; 'loose' and 'silence' are check-ins.
     kind: text('kind').default('fixed').notNull(),
     text: text('text').notNull(), // What to remind of, in the user's words
     days: text('days'), // fixed: JSON array of weekdays, 0 = Sunday
-    time: text('time'), // fixed: "HH:MM", server local time
+    time: text('time'), // fixed: "HH:MM", server local time; loose: start of the hours to check in between
+    until: text('until'), // loose: end of those hours
+    perDay: integer('per_day'), // loose: check-ins a day
+    hours: real('hours'), // silence: hours without a message from the user
+    unanswered: integer('unanswered').default(0).notNull(), // check-ins sent since the user last wrote
     at: text('at'), // once: ISO date-time
     enabled: integer('enabled', { mode: 'boolean' }).default(true),
     createdBy: text('created_by').default('user').notNull(), // 'user' (on the Reminders tab) | 'chat' (by a tag in a reply)
@@ -213,6 +217,7 @@ export const reminderRuns = sqliteTable('reminder_runs', {
     dueAt: text('due_at').notNull(),
     sentAt: text('sent_at').notNull(),
     sessionId: integer('session_id'),
+    passedReason: text('passed_reason'), // a check-in the character decided not to send: why
     messageId: integer('message_id'),
     doneAt: text('done_at'),
 });
