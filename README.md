@@ -269,6 +269,7 @@ Or ask in the chat. With the switch on, "check in on me once or twice a day" or 
 
 How it behaves:
 - When a reminder is due, the character writes a short message in the most recent chat with that persona, and every device that opted in gets a notification with a preview. Tapping it opens the chat.
+- **A reminder for a single date and time arrives 15 minutes before it**, so "dinner tonight at 7" reaches you at 6:45 and the character says how long you still have. Change the 15 minutes under "One-off reminders are sent" on the Reminders tab (it applies to reminders added from then on), choose "Send it" for a single reminder, or say it in the chat ("remind me half an hour before"). "Text me in two hours" means in two hours, and repeating reminders come at the time itself unless you give them a lead time. If less time is left than the lead when you set it, it comes at the time itself.
 - The message has a **Done** button, in the chat and on the notification. The Reminders tab shows the recent history, and the character is told how you have been doing the next time it writes.
 - **Quiet hours** (10 pm to 7 am unless you change them, one setting for all characters) hold everything back. A reminder that falls in them, or while the computer was off, is sent once at the next allowed moment and worded for the actual time. One that is more than a day late is skipped.
 - Nothing is sent while you are in the middle of a conversation, and at most one message goes out per minute.

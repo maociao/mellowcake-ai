@@ -107,6 +107,7 @@ function ensureSchema() {
     addColumn('reminders', 'per_day', 'integer');
     addColumn('reminders', 'hours', 'real');
     addColumn('reminders', 'unanswered', 'integer NOT NULL DEFAULT 0');
+    addColumn('reminders', 'lead_minutes', 'integer');
     addColumn('reminder_runs', 'passed_reason', 'text');
     addColumn('character_looks', 'outfit', 'text');
     addColumn('character_looks', 'scene', 'text');

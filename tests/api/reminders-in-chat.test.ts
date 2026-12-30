@@ -26,7 +26,7 @@ async function newChat(canReachOut = true) {
  * The chat model writes `reply`; asked afterwards what was agreed, it answers `found`.
  * Returns the prompts of the replies and the questions it was asked.
  */
-function chatModel(reply: string, found: { set?: { when: string; what: string }[]; checkins?: { how: string; what: string }[]; untimed?: string[]; stop?: string[] } = {}) {
+function chatModel(reply: string, found: { set?: { when: string; what: string; notify?: string }[]; checkins?: { how: string; what: string }[]; untimed?: string[]; stop?: string[] } = {}) {
     const prompts: string[] = [];
     const questions: string[] = [];
     vi.spyOn(llmService, 'chatStream').mockImplementation(async function* (_model, messages) {
@@ -173,6 +173,74 @@ describe('setting a reminder by asking in a chat', () => {
         const types = (await res.text()).split('\n').filter(Boolean).map(line => JSON.parse(line).type);
         expect(types.at(-1)).toBe('done');
         expect(types).not.toContain('reminders');
+    });
+});
+
+describe('how long before a reminder set in a chat is sent', () => {
+    const set = async (userText: string, reply: string, item: { when: string; what: string; notify?: string }) => {
+        const { character, persona, session } = await newChat();
+        chatModel(reply, { set: [item] });
+        const data = await say(session.id, persona.id, userText);
+        return { row: (await ledger(character.id))[0], note: data.reminderNotes[0] };
+    };
+
+    it('is 15 minutes for something at a set time', async () => {
+        const { row, note } = await set('Remind me about dinner tonight at 7', 'Dinner at seven, got it.', { when: 'today 19:00', what: 'dinner', notify: '' });
+        expect(row).toMatchObject({ kind: 'once', leadMinutes: 15 });
+        expect(new Date(row.at!)).toEqual(new Date(2027, 0, 4, 19, 0));
+        expect(new Date(row.nextDueAt!)).toEqual(new Date(2027, 0, 4, 18, 45));
+        expect(note.when).toBe('once, on Monday, January 4 at 7:00 PM, sent 15 minutes before');
+    });
+
+    it('is what the user said', async () => {
+        const { row } = await set('Remind me half an hour before dinner tonight at 7', 'Half an hour before seven, done.', { when: 'today 19:00', what: 'dinner', notify: 'today 18:30' });
+        expect(row.leadMinutes).toBe(30);
+        expect(new Date(row.nextDueAt!)).toEqual(new Date(2027, 0, 4, 18, 30));
+    });
+
+    it('is nothing when the user wants it on the dot', async () => {
+        const { row } = await set('Remind me about dinner tonight at 7 sharp, not early', 'Seven sharp.', { when: 'today 19:00', what: 'dinner', notify: '' });
+        expect(row.leadMinutes).toBeNull();
+        expect(new Date(row.nextDueAt!)).toEqual(new Date(2027, 0, 4, 19, 0));
+    });
+
+    it('is not a notice the model came up with on its own', async () => {
+        const { row } = await set('Remind me about dinner tonight at 7', 'Dinner at seven, got it.', { when: 'today 19:00', what: 'dinner', notify: 'today 18:15' });
+        expect(row.leadMinutes).toBe(15);
+    });
+
+    it('is not added on top when the model has already worked out the earlier time', async () => {
+        // Measured: "give me an hour of notice" for a haircut at 10 comes back as 9:00 with nothing in "notify".
+        const { row } = await set('I have a haircut tomorrow at 10, give me an hour of notice', 'Nine it is.', { when: 'tomorrow 09:00', what: 'haircut at 10', notify: '' });
+        expect(row.leadMinutes).toBeNull();
+        expect(new Date(row.nextDueAt!)).toEqual(new Date(2027, 0, 5, 9, 0));
+    });
+
+    it('changes the reminder that is there when asked again with a different notice', async () => {
+        const { character, persona, session } = await newChat();
+        chatModel('Dinner at seven, got it.', { set: [{ when: 'today 19:00', what: 'dinner', notify: '' }] });
+        await say(session.id, persona.id, 'Remind me about dinner tonight at 7');
+        chatModel('Half an hour before, then.', { set: [{ when: 'today 19:00', what: 'dinner', notify: 'today 18:30' }] });
+        const data = await say(session.id, persona.id, 'Actually remind me half an hour before dinner at 7');
+        const rows = await ledger(character.id);
+        expect(rows).toHaveLength(1);
+        expect(rows[0].leadMinutes).toBe(30);
+        expect(new Date(rows[0].nextDueAt!)).toEqual(new Date(2027, 0, 4, 18, 30));
+        expect(data.reminderNotes).toMatchObject([{ action: 'set', reminderId: rows[0].id }]);
+        // Asked once more, the same way: nothing changes and nothing is noted.
+        expect((await say(session.id, persona.id, 'Remind me half an hour before dinner at 7')).reminderNotes).toEqual([]);
+    });
+
+    it('is nothing for "in two hours" and for a repeating reminder', async () => {
+        const soon = await set('Text me in two hours to make sure I ate dinner', 'Will do.', { when: 'in 2 hours', what: 'make sure you ate dinner', notify: '' });
+        expect(soon.row.leadMinutes).toBeNull();
+        expect(new Date(soon.row.nextDueAt!)).toEqual(new Date(2027, 0, 4, 12, 0));
+        const daily = await set('Remind me every day at 7:30 to do squats', 'Every day, then.', { when: 'every day 07:30', what: 'do squats', notify: '' });
+        expect(daily.row.leadMinutes).toBeNull();
+        const hour = await set('Text me in an hour about the laundry', 'In an hour.', { when: 'in an hour', what: 'the laundry', notify: '' });
+        expect(hour.row.leadMinutes).toBeNull();
+        const early = await set('Remind me every day at 7:30 to do squats, ten minutes early', 'Ten minutes early, every day.', { when: 'every day 07:30', what: 'do squats', notify: 'every day 07:20' });
+        expect(early.row.leadMinutes).toBe(10);
     });
 });
 

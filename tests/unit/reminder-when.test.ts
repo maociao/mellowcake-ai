@@ -130,3 +130,13 @@ describe('claimsReminderSet', () => {
         ]) expect(claimsReminderSet(reply), reply).toBe(false);
     });
 });
+
+describe('asking for notice', () => {
+    it('is a request worth checking, and "in an hour" counts from now', async () => {
+        const { isRelative } = await import('@/lib/reminder-when');
+        expect(mentionsReminder('I have a haircut tomorrow at 10, give me an hour of notice', 'Nine it is.')).toBe(true);
+        expect(mentionsReminder('Give me a heads-up before the call at 3', 'Sure.')).toBe(true);
+        for (const when of ['in 2 hours', 'in an hour', 'today in 30 minutes']) expect(isRelative(when), when).toBe(true);
+        for (const when of ['today 15:00', 'every day 07:30', 'thursday 14:30']) expect(isRelative(when), when).toBe(false);
+    });
+});

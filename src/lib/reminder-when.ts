@@ -6,7 +6,7 @@
  */
 import { MAX_PER_DAY, MAX_SILENCE_HOURS, type Schedule } from './reminder-schedule';
 
-const ASKED = /\bremind(?:er|ers|ing)?\b|\bcheck[- ]?in\b|\bcheck (?:on|up on|in on|with) me\b|\b(?:text|message|ping|nudge|wake|call|write) me\b|\bdon'?t let me forget\b|\bmake sure i\b|\bhaven'?t heard from me\b|\bnot heard from me\b|\bhold me (?:to|accountable)\b/i;
+const ASKED = /\bremind(?:er|ers|ing)?\b|\bcheck[- ]?in\b|\bcheck (?:on|up on|in on|with) me\b|\b(?:text|message|ping|nudge|wake|call|write) me\b|\bdon'?t let me forget\b|\bmake sure i\b|\bhaven'?t heard from me\b|\bnot heard from me\b|\bhold me (?:to|accountable)\b|\bgive me (?:[\w'-]+ ){0,4}(?:notice|heads[- ]up|warning)\b/i;
 const PROMISED = /\bremind(?:er|ers|ing)?\b|\bi(?:'ll| will| am going to|'m going to) (?:check(?: in| on| up)?|text|message|ping|nudge|wake|ask you|make sure)\b/i;
 
 /** Whether a turn is worth the extra question: the user asked for something, or the reply promised it. */
@@ -20,6 +20,13 @@ const CLAIMED = /\b(?:i|we)(?:'ve| have)?\s+(?:just |already |now |gone ahead an
 /** Whether the reply says, in so many words, that a reminder has been set. Actions between asterisks do not count. */
 export function claimsReminderSet(reply: string): boolean {
     return CLAIMED.test((reply || '').replace(/\*[^*]*\*/g, ' '));
+}
+
+const SPAN = /\bin (\d{1,3}|an?) ?(minutes?|mins?|hours?|hrs?|days?)\b/;
+
+/** Whether a "when" counts from now ("in 2 hours", "in an hour") instead of naming a time. */
+export function isRelative(when: string): boolean {
+    return SPAN.test((when || '').toLowerCase());
 }
 
 /**
@@ -98,7 +105,7 @@ export function parseWhen(input: string, now: Date): Schedule | null {
     }
 
     // A stretch of time from now.
-    const span = /\bin (\d{1,3}|an?) ?(minutes?|mins?|hours?|hrs?|days?)\b/.exec(text);
+    const span = SPAN.exec(text);
     if (span) {
         const count = /^an?$/.test(span[1]) ? 1 : Number(span[1]);
         const unit = span[2].startsWith('m') ? 60_000 : span[2].startsWith('h') ? 3_600_000 : 86_400_000;

@@ -20,6 +20,8 @@ interface Reminder {
     from: string | null;
     to: string | null;
     hours: number | null;
+    /** Minutes before its time that it is sent. */
+    lead: number;
     waiting: boolean;
     enabled: boolean;
     createdBy: string;
@@ -29,6 +31,19 @@ interface Reminder {
 }
 
 interface QuietHours { enabled: boolean; start: string; end: string }
+
+const LEADS = [0, 5, 10, 15, 30, 45, 60, 120];
+const leadLabel = (minutes: number) => minutes === 0 ? 'At the time itself' : minutes % 60 === 0 ? `${minutes / 60} hour${minutes === 60 ? '' : 's'} before` : `${minutes} minutes before`;
+
+/** A choice of how long before; a value that is not among the usual ones (set in a chat) is offered too. */
+function LeadSelect({ id, value, onChange, className, disabled }: { id: string; value: number; onChange: (minutes: number) => void; className: string; disabled?: boolean }) {
+    const options = LEADS.includes(value) ? LEADS : [...LEADS, value].sort((a, b) => a - b);
+    return (
+        <select id={id} value={value} disabled={disabled} onChange={e => onChange(Number(e.target.value))} className={className}>
+            {options.map(minutes => <option key={minutes} value={minutes}>{leadLabel(minutes)}</option>)}
+        </select>
+    );
+}
 
 interface Draft {
     id: number | null;
@@ -41,6 +56,8 @@ interface Draft {
     from: string;
     to: string;
     hours: number;
+    /** Minutes before the time to send it; null follows the usual (the default for a one-off, none for a repeating one). */
+    lead: number | null;
     personaId: number;
 }
 
@@ -74,6 +91,7 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
     const [reachOut, setReachOut] = useState(false);
     const [reminders, setReminders] = useState<Reminder[]>([]);
     const [quiet, setQuiet] = useState<QuietHours | null>(null);
+    const [defaultLead, setDefaultLead] = useState(15);
     const [draft, setDraft] = useState<Draft | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -87,6 +105,7 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
             setReachOut(data.reachOut);
             setReminders(data.reminders);
             setQuiet(data.quietHours);
+            if (typeof data.defaultLead === 'number') setDefaultLead(data.defaultLead);
             setLoaded(true);
         } catch {
             setError('Could not load the reminders.');
@@ -120,21 +139,23 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
 
     const newDraft = (): Draft => ({
         id: null, text: '', kind: 'fixed', days: WEEKDAYS, time: '07:30',
-        at: localInput(new Date(Date.now() + 60 * 60 * 1000)), perDay: 1, from: '09:00', to: '21:00', hours: 8, personaId: personaId || 0,
+        at: localInput(new Date(Date.now() + 60 * 60 * 1000)), perDay: 1, from: '09:00', to: '21:00', hours: 8, lead: null, personaId: personaId || 0,
     });
 
     const edit = (r: Reminder): Draft => ({
         id: r.id, text: r.text, kind: r.kind, days: r.days.length ? r.days : WEEKDAYS, time: r.time || '07:30',
         at: localInput(r.at ? new Date(r.at) : new Date(Date.now() + 60 * 60 * 1000)),
-        perDay: r.perDay || 1, from: r.from || '09:00', to: r.to || '21:00', hours: r.hours || 8, personaId: r.personaId,
+        perDay: r.perDay || 1, from: r.from || '09:00', to: r.to || '21:00', hours: r.hours || 8, lead: r.lead, personaId: r.personaId,
     });
+
+    const leadOf = (d: Draft) => d.lead ?? (d.kind === 'once' ? defaultLead : 0);
 
     const saveDraft = async () => {
         if (!draft) return;
         const body = {
             characterId, personaId: draft.personaId, text: draft.text, kind: draft.kind,
-            ...(draft.kind === 'fixed' ? { days: draft.days, time: draft.time }
-                : draft.kind === 'once' ? { at: draft.at ? new Date(draft.at).toISOString() : '' }
+            ...(draft.kind === 'fixed' ? { days: draft.days, time: draft.time, lead: leadOf(draft) }
+                : draft.kind === 'once' ? { at: draft.at ? new Date(draft.at).toISOString() : '', lead: leadOf(draft) }
                     : draft.kind === 'loose' ? { perDay: draft.perDay, from: draft.from, to: draft.to }
                         : { hours: draft.hours }),
         };
@@ -142,6 +163,11 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
             ? await send('/api/reminders', 'POST', body)
             : await send(`/api/reminders/${draft.id}`, 'PUT', body);
         if (ok) setDraft(null);
+    };
+
+    const saveDefaultLead = async (minutes: number) => {
+        setDefaultLead(minutes);
+        await send('/api/reminders/lead', 'PUT', { minutes });
     };
 
     const saveQuiet = async (next: QuietHours) => {
@@ -277,6 +303,10 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                                     <label htmlFor="reminder-time" className="block text-xs font-medium text-gray-400 mb-1">At</label>
                                     <input id="reminder-time" type="time" required value={draft.time} onChange={e => setDraft({ ...draft, time: e.target.value })} className={field} />
                                 </div>
+                                <div>
+                                    <label htmlFor="reminder-lead" className="block text-xs font-medium text-gray-400 mb-1">Send it</label>
+                                    <LeadSelect id="reminder-lead" value={leadOf(draft)} onChange={lead => setDraft({ ...draft, lead })} className={field} />
+                                </div>
                             </>
                         ) : draft.kind === 'loose' ? (
                             <div className="space-y-2">
@@ -310,10 +340,16 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                                 <p className="text-xs text-gray-500">Counted from your last message to {name}. Quiet hours still apply, and {name} may let one pass when it is a bad time. Each check-in you leave unanswered doubles the wait; after three, {name} waits until you write.</p>
                             </div>
                         ) : (
-                            <div>
-                                <label htmlFor="reminder-at" className="block text-xs font-medium text-gray-400 mb-1">When</label>
-                                <input id="reminder-at" type="datetime-local" required value={draft.at} onChange={e => setDraft({ ...draft, at: e.target.value })} className={field} />
-                            </div>
+                            <>
+                                <div>
+                                    <label htmlFor="reminder-at" className="block text-xs font-medium text-gray-400 mb-1">When</label>
+                                    <input id="reminder-at" type="datetime-local" required value={draft.at} onChange={e => setDraft({ ...draft, at: e.target.value })} className={field} />
+                                </div>
+                                <div>
+                                    <label htmlFor="reminder-lead" className="block text-xs font-medium text-gray-400 mb-1">Send it</label>
+                                    <LeadSelect id="reminder-lead" value={leadOf(draft)} onChange={lead => setDraft({ ...draft, lead })} className={field} />
+                                </div>
+                            </>
                         )}
 
                         <div>
@@ -333,6 +369,15 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                         </div>
                     </form>
                 )}
+            </div>
+
+            {/* How far ahead one-off reminders arrive: one setting for every character. */}
+            <div className="bg-gray-700/60 rounded p-3">
+                <label htmlFor="default-lead" className="block text-sm font-medium text-gray-200">One-off reminders are sent</label>
+                <div className="mt-2">
+                    <LeadSelect id="default-lead" value={defaultLead} disabled={busy} onChange={saveDefaultLead} className={field} />
+                </div>
+                <p className="text-xs text-gray-400 mt-2">Applies to every character, for reminders added from now on; each reminder can have its own. Repeating reminders come at the time itself unless you choose otherwise.</p>
             </div>
 
             {/* Quiet hours are one setting for every character. */}
