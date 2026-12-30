@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -208,6 +208,15 @@ export default function ChatPage() {
     const emojiPickerRef = useRef<HTMLDivElement>(null);
     const emojiButtonRef = useRef<HTMLButtonElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+    // The box is as tall as the column of buttons beside it, and taller only when the text needs it.
+    // Runs on every change of the text, so it also shrinks back after sending and fits a generated draft.
+    useLayoutEffect(() => {
+        const box = textareaRef.current;
+        if (!box) return;
+        box.style.height = '';
+        if (box.scrollHeight > box.clientHeight) box.style.height = `${box.scrollHeight}px`;
+    }, [input]);
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const touchStartRef = useRef<number | null>(null);
     const touchEndRef = useRef<number | null>(null);
@@ -2695,8 +2704,6 @@ export default function ChatPage() {
                         value={input}
                         onChange={(e) => {
                             setInput(e.target.value);
-                            e.target.style.height = 'auto';
-                            e.target.style.height = `${e.target.scrollHeight}px`;
                         }}
                         onKeyDown={(e) => {
                             if (e.key === 'Enter' && !e.shiftKey) {
@@ -2713,7 +2720,7 @@ export default function ChatPage() {
                             void pictures.addFiles(pasted);
                         }}
                         placeholder="Type a message..."
-                        className="flex-1 bg-transparent text-white placeholder-gray-500 focus:outline-none resize-none max-h-48 py-2 px-2"
+                        className="flex-1 self-stretch bg-transparent text-white placeholder-gray-500 focus:outline-none resize-none max-h-72 py-2 px-2"
                         style={{ minHeight: '88px' }}
                     />
 
