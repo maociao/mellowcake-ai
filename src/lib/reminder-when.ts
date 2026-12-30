@@ -26,6 +26,9 @@ export function plainStopRequest(userText: string): string | null {
     return found ? found[1].trim() : null;
 }
 
+/** Until this hour of the night, "tomorrow" is taken to mean the coming morning. */
+const LATE_NIGHT_UNTIL = 4;
+
 const DAY_WORDS: Record<string, number> = {
     sun: 0, sunday: 0, sundays: 0, mon: 1, monday: 1, mondays: 1, tue: 2, tues: 2, tuesday: 2, tuesdays: 2,
     wed: 3, weds: 3, wednesday: 3, wednesdays: 3, thu: 4, thur: 4, thurs: 4, thursday: 4, thursdays: 4,
@@ -103,7 +106,12 @@ export function parseWhen(input: string, now: Date): Schedule | null {
     } else {
         const named = words.find(w => w in DAY_WORDS);
         const base = (offset: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, hours, mins, 0, 0);
-        if (words.includes('tomorrow')) at = base(1);
+        if (words.includes('tomorrow')) {
+            // Said after midnight, before going to bed, "tomorrow morning" means the day that has
+            // already begun, not the one after it.
+            const stillUp = now.getHours() < LATE_NIGHT_UNTIL && base(0).getTime() > now.getTime();
+            at = base(stillUp ? 0 : 1);
+        }
         else if (named !== undefined) {
             for (let offset = 0; offset <= 7 && !at; offset++) {
                 const day = base(offset);

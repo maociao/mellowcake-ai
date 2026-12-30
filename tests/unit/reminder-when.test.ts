@@ -39,6 +39,17 @@ describe('parseWhen', () => {
     });
 });
 
+describe('"tomorrow" said after midnight', () => {
+    it('means the day that has already begun', () => {
+        expect(parseWhen('tomorrow 08:00', new Date(2027, 0, 5, 0, 1))).toEqual(once(5, 8));
+        expect(parseWhen('tomorrow 08:00', new Date(2027, 0, 5, 3, 59))).toEqual(once(5, 8));
+        // By the early morning it means the next day again, and so does a time that has passed.
+        expect(parseWhen('tomorrow 08:00', new Date(2027, 0, 5, 4, 0))).toEqual(once(6, 8));
+        expect(parseWhen('tomorrow 01:00', new Date(2027, 0, 5, 2, 0))).toEqual(once(6, 1));
+        expect(parseWhen('tomorrow 08:00', new Date(2027, 0, 4, 23, 59))).toEqual(once(5, 8));
+    });
+});
+
 describe('plainStopRequest', () => {
     it('finds what a plain request names', () => {
         expect(plainStopRequest('Stop reminding me about the stretches, I have got that covered now.')).toBe('the stretches');
