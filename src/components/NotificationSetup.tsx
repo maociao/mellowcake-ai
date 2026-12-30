@@ -87,7 +87,10 @@ export function NotificationSetup() {
         setNote('');
         try {
             const subscription = await (await registration())?.pushManager.getSubscription();
-            const res = subscription && await fetch('/api/push/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: subscription.endpoint }) });
+            const ask = () => fetch('/api/push/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: subscription!.endpoint }) });
+            let res = subscription && await ask();
+            // 400: the server no longer knows this device. Tell it again, then try once more.
+            if (subscription && res?.status === 400 && (await save(subscription)).ok) res = await ask();
             setNote(res?.ok ? 'Sent. It should appear in a moment.' : (res && (await res.text()).slice(0, 140)) || 'The test could not be sent.');
         } catch {
             setNote('The test could not be sent.');

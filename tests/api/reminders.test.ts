@@ -219,12 +219,23 @@ describe('devices', () => {
         expect((await (await unsubscribe(request('/api/push', 'DELETE', { endpoint: ENDPOINT }))).json()).devices).toBe(1);
     });
 
+    it('keeps a device that has only just signed up when the push service does not know it yet', async () => {
+        await setUp(at(4, 6));
+        await subscribe(request('/api/push', 'POST', { endpoint: ENDPOINT, keys: KEYS }));
+        await db.update(pushSubscriptions).set({ createdAt: at(4, 7, 30).toISOString() });
+        send.mockRejectedValueOnce(Object.assign(new Error('not yet'), { statusCode: 404 }));
+        vi.spyOn(llmService, 'chat').mockResolvedValue('Squats.');
+        expect(await tickAt(at(4, 7, 31))).toBe('sent');
+        expect(await db.select().from(pushSubscriptions)).toHaveLength(1);
+    });
+
     it('forgets a device whose subscription has ended', async () => {
         await setUp(at(4, 6));
         await subscribe(request('/api/push', 'POST', { endpoint: ENDPOINT, keys: KEYS }));
+        await db.update(pushSubscriptions).set({ createdAt: '2027-01-01 00:00:00' }); // signed up days ago
         send.mockRejectedValueOnce(Object.assign(new Error('gone'), { statusCode: 410 }));
         vi.spyOn(llmService, 'chat').mockResolvedValue('Squats.');
-        expect(await tickAt(at(4, 7, 31))).toBe('sent'); // the message is in the chat either way
+        expect(await tickAt(at(4, 7, 40))).toBe('sent'); // the message is in the chat either way
         expect(await db.select().from(pushSubscriptions)).toEqual([]);
     });
 

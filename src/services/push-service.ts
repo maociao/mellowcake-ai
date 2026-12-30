@@ -37,6 +37,19 @@ export function allowedEndpoint(endpoint: unknown): endpoint is string {
     }
 }
 
+/**
+ * A push service can answer "no such subscription" for a few seconds after the browser created
+ * it. A device that has only just signed up is therefore kept, and tried again next time.
+ */
+const NEW_FOR_MS = 10 * 60 * 1000;
+
+function isNew(createdAt: string | null): boolean {
+    if (!createdAt) return false;
+    // SQLite's CURRENT_TIMESTAMP is UTC without a zone marker.
+    const made = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(createdAt) ? createdAt : `${createdAt.replace(' ', 'T')}Z`).getTime();
+    return !isNaN(made) && Date.now() - made < NEW_FOR_MS;
+}
+
 /** The signing keys are made once, on first use, and kept in the database. */
 async function keys(): Promise<Keys> {
     const saved = await getSetting<Keys | null>('push_keys', null);
@@ -90,9 +103,9 @@ export const pushService = {
             } catch (error) {
                 failed++;
                 const status = (error as { statusCode?: number }).statusCode;
-                if (status === 404 || status === 410) {
+                if ((status === 404 || status === 410) && !isNew(sub.createdAt)) {
                     await this.unsubscribe(sub.endpoint);
-                    Logger.info('[Push] Removed a device whose subscription has ended');
+                    Logger.info(`[Push] Removed a device whose subscription has ended (${status})`);
                 } else {
                     Logger.warn(`[Push] Could not notify a device (${status ?? (error as Error).message})`);
                 }
