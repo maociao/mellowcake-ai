@@ -8,7 +8,7 @@ import { prepareContext, finalizeResponse, removeEchoedSentences, streamReply, r
 import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
-import { callReply } from '@/lib/call-speech';
+import { callReply, CALL_REPLY_CHARS, CALL_REPLY_TOKENS } from '@/lib/call-speech';
 import fs from 'fs';
 import { llmService } from '@/services/llm-service';
 import { MAX_PICTURES_PER_MESSAGE, sentPictureFile, withPictures } from '@/lib/sent-pictures';
@@ -72,8 +72,9 @@ export async function POST(request: NextRequest) {
         logger.endTimer('preprocessing');
 
         const llmOptions = effectiveOptions(session, options);
-        // Spoken replies are short; a low limit also keeps a rambling reply from holding up the call.
-        if (callMode) llmOptions.num_predict = Math.min(llmOptions.num_predict || 200, 200);
+        // Spoken replies are mostly short, but a question may need a real answer. The limit is there
+        // to stop a rambling reply from holding up the call, not to cut an explanation in half.
+        if (callMode) llmOptions.num_predict = CALL_REPLY_TOKENS;
 
         const generate = async (emit: (event: Record<string, unknown>) => void) => {
             if (userMsg) emit({ type: 'user', message: userMsg });
@@ -133,7 +134,7 @@ export async function POST(request: NextRequest) {
             const echoFree = previous?.role === 'assistant' ? removeEchoedSentences(raw, previous.content) : raw;
             // A call has no pictures, and a reply that hit the length limit must not stop mid-sentence.
             const spoken = callMode ? callReply(echoFree) : echoFree;
-            const responseContent = finalizeResponse(spoken, character.name, trimLength) || '...';
+            const responseContent = finalizeResponse(spoken, character.name, callMode ? CALL_REPLY_CHARS : trimLength) || '...';
             const promptUsed = JSON.stringify({
                 messages: promptMessages,
                 breakdown: built.breakdown,

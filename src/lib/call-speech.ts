@@ -51,6 +51,11 @@ export function nextSpeechChunk(speakable: string, from: number, first: boolean)
     return null;
 }
 
+/** The most a spoken reply may run to: about two minutes of speech. Most replies are far shorter. */
+export const CALL_REPLY_TOKENS = 600;
+/** The same limit in characters, used in place of the chat's trim length during a call. */
+export const CALL_REPLY_CHARS = 2400;
+
 /**
  * The reply as it is saved after a call turn. Actions and narration stay (they belong to the
  * chat history even though they are not spoken); image tags go, and a reply that ran into the
