@@ -129,7 +129,8 @@ export default function ChatPage() {
             const res = note.action === 'set'
                 ? await fetch(`/api/reminders/${note.reminderId}`, { method: 'DELETE' })
                 : await fetch(`/api/reminders/${note.reminderId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
-            if (!res.ok) return;
+            // Gone already (deleted on the Reminders tab): there is nothing left to undo.
+            if (!res.ok && res.status !== 404) return;
             setReminderNotes(prev => ({ ...prev, [note.messageId]: (prev[note.messageId] || []).filter(other => other !== note) }));
         } catch { /* the note stays, so it can be tried again */ }
     };
@@ -869,7 +870,7 @@ export default function ChatPage() {
      * the server has now, and look again a few times in case the reply lands later, so the
      * screen and the saved chat cannot drift apart.
      */
-    const resyncAfterFailure = async (sessionId: number, sentText?: string, savedBefore: number = 0) => {
+    const resyncAfterFailure = async (sessionId: number, sentText?: string, savedBefore: number = 0, sentPictures: string[] = []) => {
         stopResync();
         const saved = await reloadMessages(sessionId);
         if (!saved) {
@@ -881,7 +882,8 @@ export default function ChatPage() {
         const delivered = !sentText || saved.length > savedBefore;
         if (!delivered) {
             // The message never reached the server: give the text back instead of losing it.
-            setInput(current => current || sentText);
+            setInput(current => current || sentText.trim());
+            pictures.restore(sentPictures);
             setReplyNotice('Your message was not sent. It is back in the box; send it again.');
             return;
         }
@@ -1163,7 +1165,8 @@ export default function ChatPage() {
         } catch (error) {
             Logger.error('Error sending message:', error);
             setMessages(prev => prev.filter(m => !m.streaming));
-            void resyncAfterFailure(currentSessionId, pass ? undefined : userMessage.content, savedBefore);
+            // A message of pictures only has no text to give back, but it is still a message that may not have arrived.
+            void resyncAfterFailure(currentSessionId, pass ? undefined : (userMessage.content || (sending.length > 0 ? ' ' : '')), savedBefore, sending);
         } finally {
             setSearchingFor('');
             setViewingPictures(false);

@@ -1,0 +1,149 @@
+# Mellowcake AI - Project Context & Rules
+
+## Project Overview
+Mellowcake AI is a sophisticated AI character chat application built as a Progressive Web App (PWA). It integrates:
+- **LLM**: Ollama for character roleplay.
+- **Memory**: **Hindsight** (Graph+Vector) for persistent, human-like memory.
+- **Voice**: F5-TTS for high-quality speech synthesis (configured for AMD ROCm, adaptable for others).
+- **Visuals**: ComfyUI for generating character images and videos dynamically.
+- **World Building**: A Lorebook system for context-aware injections.
+- **Web search** (optional): Brave Search API and/or a local SearXNG container, so characters can look things up.
+
+## Technology Stack
+- **Framework**: Next.js 16 (App Router)
+- **Library**: React 19
+- **Language**: TypeScript
+- **Styling**: Tailwind CSS v4
+- **Database**: SQLite (via `better-sqlite3`)
+- **Memory Engine**: Hindsight (Python/FastAPI)
+- **ORM**: Drizzle ORM
+- **State Management**: Zustand
+- **PWA**: @ducanh2912/next-pwa
+
+## Project Structure
+- `src/app`: Next.js App Router pages and API routes.
+- `src/components`: React UI components.
+- `src/lib`: Core logic, database configuration, authentication, and utilities.
+  - `src/lib/db/schema.ts`: **Source of Truth for Database Schema.**
+  - `src/lib/logger.ts`: **Source of Truth for Logging.**
+- `src/services`: Client-side service layers for API interaction.
+- `hindsight_service/`: Hindsight memory engine (FastAPI).
+- `drizzle/`: Database migration files.
+- `scripts/`: Utilities (`migrate-memories.ts`, `manage-memories.ts`, `sync-banks.ts`, `backup.sh`, `cleanup_orphans.js`, `setup-searxng.sh`).
+- `tts_service/`: Python-based F5-TTS server.
+
+## Development Rules
+
+### 0. Before proposing a pull request
+`main` is protected; every change goes through a pull request. A **new feature** is not finished until all three of these are done, and the pull request says what they found:
+1. **Code review** of the branch against `main`, looking for real bugs (wrong logic, edge cases that will occur, races, state out of sync). Fix what is real and add a test for each fix.
+2. **Security review** of the same diff: new routes behind auth, input from the browser, the model, the web or uploaded files treated as untrusted, nothing secret in the diff (the repository is public).
+3. **Documentation**: `README.md` for what the user sees and has to set up, this file for how it works and the rules that keep it working.
+
+Changes that only touch documentation do not need the two reviews. CI (type-check, lint, tests, build) and CodeQL run on every pull request and are in addition to the reviews, not instead of them.
+
+`GEMINI.md` is a link to this file.
+
+### 1. Logging
+**Strictly Enforced**: High-quality logging is essential for debugging this multi-service architecture.
+- **Server-Side**: NEVER use `console.log`, `console.error`, or `console.warn`.
+  - **ALWAYS** use the `Logger` class from `@/lib/logger`.
+  - usage: `Logger.info('Context', 'Message', { metadata })`
+- **Client-Side**: Use `Logger` where possible. Minimal `console` usage is permitted only for temporary debugging but should be cleaned up.
+- **Specialized Methods**:
+  - `Logger.llm()`: For all input/output to Ollama.
+  - `Logger.comfy()`: For ComfyUI workflow events.
+  - `Logger.db()`: For critical database operations.
+
+### 2. Database & Schema
+- **ORM**: Drizzle ORM is used for all database interactions.
+- **Schema File**: `src/lib/db/schema.ts` defines the structure.
+- **Changes**:
+  1. Modify `src/lib/db/schema.ts`.
+  2. Run `npx drizzle-kit migrate` or `npx drizzle-kit push` (for dev prototyping).
+- **Core Tables**:
+  - `characters`, `personas`, `chat_sessions`, `chat_messages` (Chat Loop)
+  - `voices` (TTS)
+  - `lorebooks`, `lorebook_entries` (World Info)
+  - `memories` (Legacy/Staging for Hindsight)
+
+### 6. Memory & Context Architecture
+- **Prompt assembly** lives in `src/lib/context-manager.ts` (`buildChatMessages`) and is orchestrated by `src/services/chat-pipeline.ts`. Routes under `src/app/api/chat/` are thin wrappers.
+  - Prompts are sent to Ollama's `/api/chat` as messages so the model's own template applies. Never hand-build model-specific tokens.
+  - `num_ctx` (`OLLAMA_NUM_CTX`) is sent on **every** request. Without it Ollama silently truncates the prompt to its small default.
+  - Layout: stable system prompt (character, persona, always-on lore, relationship profile, diary, summary) → history window → a per-turn system block (date/time, recalled memories, triggered lore, past excerpts) just before the latest message. Keeping the volatile part late lets Ollama reuse its prompt cache.
+- **Messages are never deleted to save context.** `chat_sessions.context_start_message_id` marks where the verbatim window starts; messages before it are folded into the rolling `summary` (`summarized_up_to_message_id`).
+- **Layers**:
+  - Relationship profile (`relationship_profiles`, `profile-service.ts`): always in context, rewritten by the utility model every 3 user turns, user-editable. Each of its three sections (about the user, relationship, open threads) has its own size limit (`profile-sections.ts`); a section that outgrows it is shortened by the utility model and then cut, so a long list of facts cannot push the open threads out.
+  - Diary (`diary_entries`, `diary-service.ts`): one entry per finished conversation sitting (quiet for 3h), last 3 in context. Entries belong to the character, not to a persona; the relationship profile is per character and persona.
+  - Hindsight (`memory-service.ts`): `retainTranscript` sends each slice of conversation exactly once (`last_retained_message_id`); `recallForContext` injects only the top few results.
+  - Past excerpts (`excerpt-service.ts`): SQLite FTS5 over `chat_messages`.
+- **Streaming**: chat endpoints return NDJSON (`user` / `token` / `done` / `error` events, plus `reset` and `search` when a web search runs); pass `stream: false` for a plain JSON response. Client helper: `src/lib/stream-client.ts`.
+- **Schema changes**: edit `src/lib/db/schema.ts` AND add an idempotent step to `ensureSchema()` in `src/lib/db/index.ts` (additive only).
+- **Reprocessing**: `scripts/manage-memories.ts reprocess` regenerates Hindsight memories from stored chat sessions using original timestamps.
+- **Backups**: `scripts/backup.sh` includes a `pg_dump` of the Hindsight database (`hindsight.pgdump`).
+- **Media files and cleanup**: two things delete unreferenced files, and both decide by looking in the database: `src/lib/storage-cleanup.ts` (in the app, after `CLEANUP_AFTER_DAYS`) and `scripts/cleanup_orphans.js` (nightly, after one hour). **A new feature that stores files must name them in a table both of these read**, or the files disappear overnight. Look pictures (`character_looks.file_path`) were lost this way once.
+
+### 8. Pictures sent by the user
+- Off unless `OLLAMA_VISION_MODEL` is set. Upload: `POST /api/chat/pictures` (stores `public/imagen-cache/sent_*.{jpg,png,webp}`, checks the file's first bytes, ignores its name). The address is then sent with the message as `pictures: [...]` to `/api/chat`.
+- The chat route saves the message at once, has `llmService.describePicture` describe each picture (on the CPU by default), and rewrites the message. A sent picture is stored in the message text as `![description](/api/avatars/sent_...)`.
+- **The alt text is the description, and it is the only thing the chat model gets**: `cleanMessageContent` turns it into `[Sent a picture. It shows: ...]` via `sentPicturesAsText` (`src/lib/sent-pictures.ts`). Never send the image itself to the chat model.
+- Because the address is in the message text, both cleanups see the file as in use.
+- Stream event: `viewing` while pictures are being described.
+
+### 9. Reminders and notifications
+- Tables: `reminders` (one persona each; `kind` is `fixed` (weekdays + time of day) or `once`; `next_due_at` is what the scheduler reads), `reminder_runs` (one row per message sent: `message_id`, `done_at`), `push_subscriptions` (one per device), and `characters.can_reach_out` (off by default; nothing is ever sent for a character without it).
+- `reminderService.tick()` (`src/services/reminder-service.ts`) runs once a minute from `instrumentation.ts` and sends **at most one** due reminder. It returns without sending inside quiet hours (`settings` key `quiet_hours`), while a chat request arrived in the last 90 seconds or maintenance is running (`chatBusy` in `chat-pipeline.ts`), and it skips a reminder that is more than a day late. Missed turns collapse into one message because `next_due_at` is always recomputed from now.
+- All schedule arithmetic is in `src/lib/reminder-schedule.ts`: pure functions in the server's local time that take `now` as an argument. Tests drive time with `vi.setSystemTime` and `tick(now)`.
+- The message is generated with the normal prompt: `prepareContext({ reachOut })` puts the note from `reachOutNote()` in the per-turn block and leaves out the picture instruction. It is saved as an ordinary assistant message in the most recent session of that character and persona; what makes it a reminder is its `reminder_runs` row, which `GET /api/chats/[id]` returns as `reminderRuns`.
+- Push: `src/services/push-service.ts` uses `web-push`. The signing keys are created on first use and kept in `settings` (`push_keys`). **`allowedEndpoint` limits subscriptions to the real push services**, because the server posts to that address. A device answering 404/410 is forgotten.
+- Service worker: `public/push-sw.js` is hand-written and loaded by the generated worker (`importScripts` in `next.config.ts`); it must stay in `PUBLIC_PATHS` in `middleware.ts`. It shows the notification, posts `mellowcake-push` / `mellowcake-open` to open pages (the chat page reloads its messages), and calls `POST /api/reminders/runs/[id]` for the Done button.
+- Reminders from a chat: **the chat model is not asked to write a tag** (measured: Cydonia forgot it in about half of the replies while saying "done" in character, and invented times). The system prompt only says that reminders exist and lists them (`reminderToolInstruction` in `context-manager.ts`, from `keptReminders` in `reminder-prompt.ts`). After the reply is saved, `reminderService.fromChatTurn` runs when `mentionsReminder(userText, reply)` (`src/lib/reminder-when.ts`) is true: `detect` appends an out-of-character question to the same prompt (so the prompt cache is reused, ~1-2 s) and forces the answer into a JSON schema (`format`) `{set: [{when, what}], untimed: [], stop: []}`; `parseWhen` reads `when` in code and refuses anything vague; `apply` writes the rows (`created_by = 'chat'`, `source_message_id`), skips duplicates, pauses on stop only when exactly one reminder matches (`stopped_message_id`), and returns the notes shown under the message. `plainStopRequest` covers "stop reminding me about X" when the model does not report it. Notes for `set` and `stopped` are rebuilt from those two columns when a chat is opened (`notesForSession`); the other notes exist only in the `done` event. Not offered in call mode or to characters without `can_reach_out`. `fromChatTurn` never throws.
+- Check-ins are two more kinds of `reminders` row (`isCheckIn` in `reminder-schedule.ts`): `loose` (`per_day` times between `time` and `until`; the day's hours are cut into that many parts and `nextDue` picks a random moment in the next unused part) and `silence` (`hours` after the user's last message). Differences from reminders, all in `reminderService`:
+  - `reminders.unanswered` counts check-ins sent since the user last wrote, for every check-in of that character and persona together. `nextDue(schedule, after, { unanswered, usedAt })` skips 2^n - 1 parts (loose) or waits hours x 2^n (silence) and returns null at `MAX_UNANSWERED` (3): the row then waits (`waiting` in the list).
+  - `userWrote(characterId, personaId)` is called by the chat route for every real user message: it zeroes `unanswered`, restarts the silence clock, revives waiting rows and moves a loose check-in on if it was due within the hour.
+  - Before writing, `passes()` asks the model with a JSON schema (`availability`, `send`, `reason`) whether this moment falls in a time the user said they are busy or away. A pass stores a `reminder_runs` row with `passed_reason` and no message, and does not count as unanswered. Unreadable answer = send.
+  - A check-in more than 30 minutes late (quiet hours, server off) is re-planned, not sent; if the model cannot write it, it is skipped (no plain-text fallback). No `runId` in the push payload and no Done button.
+  - From a chat they arrive in the `checkins` list of `detect` (`how`: "2 times a day" / "after 6 hours quiet", read by `parseWhen`), only when the user asked.
+
+- **What a chat turn may change** (rules from the security review; keep them):
+  - `detect` is given `built.messages`, the prompt as it was *before* a web search, never the prompt with search results in it.
+  - `apply` sets only what the user or the reply named (`said`), stops only a reminder the user named (`userText`) and that shares at least half of the named words, and a check-in only when the user's own message asked. On regenerate, `userText` has picture descriptions stripped, the message before the reply must be the user's, and a reply that already set or stopped something does not do it again (`regenerated`).
+  - A sent one-off (`kind = 'once'`, `next_due_at` null) is history: it does not count toward the cap and cannot be stopped.
+- `tick` catches a throwing `deliver` and moves that row on (a one-off is retried every 10 minutes for an hour), so one bad row cannot block the queue or resend every minute. `deliver` gives up with `'busy'` if a chat request arrived while the message was being written (`lastChatActivity`). Deleting a persona deletes its reminders.
+
+### 7. Web Search
+- Off unless `WEB_SEARCH=true`. The system prompt then tells the model to write `[SEARCH: query]` instead of a reply (`webSearchInstruction` in `context-manager.ts`).
+- `streamReply` in `chat-pipeline.ts` watches the stream for the tag (`src/lib/search-tag.ts`), stops the generation, runs `research()` (`src/services/web-search.ts`), appends the findings to the last message of that one prompt and generates again. One search per reply.
+- Providers: Brave (`BRAVE_API_KEY`) first, the local SearXNG (`SEARCH_URL`) as fallback.
+- **All fetching of outside pages goes through `fetchPublicPage` in `src/lib/safe-fetch.ts`** (https only, public addresses only, checked at connect time and on redirects). Never fetch a URL that came from a search result or a model with plain `fetch`.
+- Text from the web is untrusted: it is passed through `defuseTags` so it cannot trigger `[SEARCH:` or `[GENERATE_IMAGE:`, and is labelled as reference material in the prompt.
+- Findings are never saved to the history. Sources are stored in `chat_messages.sources`, a JSON array with one item per swipe.
+
+
+### 3. Coding Standards
+- **Components**:
+  - Default to **Server Components**.
+  - Use `"use client"` only when interactivity (hooks, event listeners) is required.
+- **Styling**:
+  - Use **Tailwind CSS v4** classes. Avoid custom CSS files unless absolutely necessary for complex animations.
+- **State**:
+  - Use **Zustand** for global client-side state (e.g., settings, active UI states).
+- **Type Safety**:
+  - Strict TypeScript usage. Avoid `any`. Define interfaces for all component props and API responses.
+
+### 4. Application Architecture
+- **Chat Loop**: The core loop involves fetching chat history -> assembling context (System Prompt + Lore + Hindsight Memory) -> sending to Ollama -> streaming response -> generating TTS/Images in background (optional).
+- **Service Isolation**: The Next.js app acts as the orchestrator.
+  - **Ollama**: External service.
+  - **Hindsight**: Memory Service (port 8888).
+  - **F5-TTS**: External Python service (port 8000).
+  - **ComfyUI**: External service (port 8188). A second instance for video only can be set with `COMFY_VIDEO_URL`.
+  - **SearXNG**: Optional Docker container (port 8890), with the Brave Search API in front of it when a key is set.
+  - The app and all local services listen on 127.0.0.1 only; outside access is through the Cloudflare tunnel.
+  - Code interacting with these services must handle timeouts and connection failures gracefully.
+
+### 5. File & Directory naming
+- **React Components**: PascalCase (e.g., `ChatWindow.tsx`).
+- **Utilities/Functions**: camelCase (e.g., `formatDate.ts`).
+- **Directories**: kebab-case (e.g., `src/components/chat-ui`).

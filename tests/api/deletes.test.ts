@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
-import { characters, chatMessages, chatSessions, diaryEntries, personas, relationshipProfiles } from '@/lib/db/schema';
+import { characters, chatMessages, chatSessions, diaryEntries, personas, relationshipProfiles, reminderRuns, reminders } from '@/lib/db/schema';
 import { characterService } from '@/services/character-service';
 import { personaService } from '@/services/persona-service';
 import { chatService } from '@/services/chat-service';
@@ -68,10 +68,15 @@ describe('deleting a persona', () => {
         const chat = await session(c.id, persona.id);
         await db.insert(diaryEntries).values({ characterId: c.id, personaId: persona.id, content: 'x', entryDate: new Date().toISOString() });
         await db.insert(relationshipProfiles).values({ characterId: c.id, personaId: persona.id, content: 'notes' });
+        const [reminder] = await db.insert(reminders).values({ characterId: c.id, personaId: persona.id, kind: 'fixed', text: 'squats', days: '[1]', time: '07:30' }).returning();
+        await db.insert(reminderRuns).values({ reminderId: reminder.id, dueAt: new Date().toISOString(), sentAt: new Date().toISOString() });
 
         await personaService.delete(persona.id);
 
         expect(await personaService.getById(persona.id)).toBeNull();
+        // Its reminders had nobody left to go to.
+        expect(await db.select().from(reminders).where(eq(reminders.personaId, persona.id))).toHaveLength(0);
+        expect(await db.select().from(reminderRuns).where(eq(reminderRuns.reminderId, reminder.id))).toHaveLength(0);
         expect((await one(db.select().from(chatSessions).where(eq(chatSessions.id, chat.id)))).personaId).toBeNull();
         // The diary is the character's own and outlives the persona.
         expect(await db.select().from(diaryEntries).where(eq(diaryEntries.personaId, persona.id))).toHaveLength(1);

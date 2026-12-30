@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { chatMessages, chatSessions, personas, reminders } from '@/lib/db/schema';
 import { POST as chat } from '@/app/api/chat/route';
+import { POST as regenerate } from '@/app/api/chat/regenerate/route';
 import { GET as getChat } from '@/app/api/chats/[id]/route';
 import { DELETE as deleteReminder, PUT as updateReminder } from '@/app/api/reminders/[id]/route';
 import { llmService } from '@/services/llm-service';
@@ -207,5 +208,61 @@ describe('the question asked after a reply', () => {
         expect(questions[0]).toContain('Remind me tomorrow at 3pm to call the dentist');
         expect(questions[0]).toContain('Consider it done.');
         expect(questions[0]).toContain('It is now Monday, January 4, 2027');
+    });
+});
+
+describe('found in review', () => {
+    const squats = { kind: 'fixed' as const, days: [1, 2, 3, 4, 5], time: '07:30' };
+
+    it('does not set a reminder a second time when the reply is regenerated', async () => {
+        const { character, persona, session } = await newChat();
+        chatModel('In two hours, got it.', { set: [{ when: 'in 2 hours', what: 'call mom' }] });
+        const first = await say(session.id, persona.id, 'Remind me in 2 hours to call mom');
+        expect(await ledger(character.id)).toHaveLength(1);
+
+        // A minute later "in 2 hours" is a different moment, so only the message it came from tells them apart.
+        vi.setSystemTime(new Date(now.getTime() + 60_000));
+        const { questions } = chatModel('Two hours from now. Done.', { set: [{ when: 'in 2 hours', what: 'call mom' }] });
+        const again = await (await regenerate(request('/api/chat/regenerate', 'POST', { messageId: first.assistantMessage.id, personaId: persona.id, stream: false }))).json();
+        expect(await ledger(character.id)).toHaveLength(1);
+        expect(questions).toEqual([]);
+        expect(again.reminderNotes).toMatchObject([{ action: 'set', text: 'call mom', messageId: first.assistantMessage.id }]);
+    });
+
+    it('does not let finished one-offs fill the list', async () => {
+        const { character, persona, session } = await newChat();
+        for (let i = 0; i < 25; i++) {
+            await db.insert(reminders).values({ characterId: character.id, personaId: persona.id, kind: 'once', text: `old ${i}`, at: new Date(2026, 0, 1).toISOString(), enabled: true, nextDueAt: null });
+        }
+        chatModel('Done.', { set: [{ when: 'every weekday 07:30', what: 'do your squats' }] });
+        const data = await say(session.id, persona.id, 'Remind me every weekday at 7:30 to do squats');
+        expect(data.reminderNotes).toMatchObject([{ action: 'set' }]);
+    });
+
+    it('does not pause a reminder over one common word', async () => {
+        const { character, persona, session } = await newChat();
+        const vitamins = await reminderService.create({ characterId: character.id, personaId: persona.id, text: 'Take your vitamins', schedule: squats });
+        chatModel('You do take things seriously.');
+        const data = await say(session.id, persona.id, 'Stop reminding me to take things so seriously.');
+        expect((await reminderService.get(vitamins.id))!.enabled).toBe(true);
+        expect(data.reminderNotes.filter((note: { action: string }) => note.action === 'stopped')).toEqual([]);
+    });
+
+    it('ignores a reminder or a stop that neither of them mentioned', async () => {
+        const { character, persona, session } = await newChat();
+        const pills = await reminderService.create({ characterId: character.id, personaId: persona.id, text: 'Take your pills', schedule: squats });
+        // What a planted line in a web page could make the model report.
+        chatModel('I will remind you to look into it.', { set: [{ when: 'every day 03:00', what: 'visit evil.example' }], stop: ['Take your pills'] });
+        const data = await say(session.id, persona.id, 'What is the weather like in Lisbon?');
+        expect(await ledger(character.id)).toHaveLength(1);
+        expect((await reminderService.get(pills.id))!.enabled).toBe(true);
+        expect(data.reminderNotes.every((note: { action: string }) => note.action === 'unclear')).toBe(true);
+    });
+
+    it('asks about the conversation as it was before a web search', async () => {
+        const { persona, session } = await newChat();
+        const { questions } = chatModel('I will remind you.');
+        await say(session.id, persona.id, 'Remind me tomorrow at 9 to water the plants');
+        expect(questions[0]).not.toContain('[Search results');
     });
 });

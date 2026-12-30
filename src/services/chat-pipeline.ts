@@ -420,6 +420,11 @@ export function chatBusy(quietMs: number): boolean {
     return (since >= 0 && since < quietMs) || maintenanceState.running.size > 0;
 }
 
+/** When a chat request last arrived; compare two readings to see whether one came in between. */
+export function lastChatActivity(): number {
+    return maintenanceState.lastActivity;
+}
+
 /** Call whenever a chat request arrives; background work waits for the chat to go quiet. */
 export function noteChatActivity() {
     maintenanceState.lastActivity = Date.now();

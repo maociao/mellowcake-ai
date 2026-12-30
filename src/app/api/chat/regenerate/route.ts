@@ -102,10 +102,13 @@ export async function POST(request: NextRequest) {
             logger.endTimer('total');
             logger.flush();
 
-            const reminderNotes = built.reminders
+            // Only a reply to something the user wrote can agree a reminder, and only what they typed
+            // counts: not the description of a picture, and not text a web search brought in.
+            const asked = history[history.length - 1];
+            const reminderNotes = built.reminders && asked?.role === 'user'
                 ? await reminderService.fromChatTurn({
-                    userText: [...history].reverse().find(m => m.role === 'user')?.content || '', reply: responseContent, model: selectedModel, messages: promptMessages,
-                    userName, charName: character.name, numCtx: built.numCtx, characterId: character.id, personaId: persona?.id || 0, messageId,
+                    userText: asked.content.replace(/!\[[^\]]*\]\([^)]*\)/g, ' '), reply: responseContent, model: selectedModel, messages: built.messages,
+                    userName, charName: character.name, numCtx: built.numCtx, characterId: character.id, personaId: persona?.id || 0, messageId, regenerated: true,
                 })
                 : [];
             emit({ type: 'done', message: updatedMessages[0], reminderNotes });

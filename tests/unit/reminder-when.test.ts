@@ -67,6 +67,21 @@ describe('check-ins without a clock time', () => {
     });
 });
 
+describe('inputs found in review', () => {
+    it('takes a short day name as one day, a plural as every week', () => {
+        expect(parseWhen('thurs 14:30', now)).toEqual(once(7, 14, 30));
+        expect(parseWhen('tues 3pm', now)).toEqual(once(5, 15));
+        expect(parseWhen('mondays 9am', now)).toEqual(fixed([1], '09:00'));
+    });
+
+    it('refuses what it cannot hold rather than rounding it into something else', () => {
+        expect(parseWhen('every other day 08:00', now)).toBeNull();
+        expect(parseWhen('after 2.25 hours quiet', now)).toBeNull();
+        expect(parseWhen('3 every day', now)).toBeNull();
+        expect(parseWhen('after 1.5 hours quiet', now)).toEqual({ kind: 'silence', hours: 1.5 });
+    });
+});
+
 describe('plainStopRequest', () => {
     it('finds what a plain request names', () => {
         expect(plainStopRequest('Stop reminding me about the stretches, I have got that covered now.')).toBe('the stretches');

@@ -279,6 +279,7 @@ Things to know:
 - Notifications travel through the browser maker's push service (Google for Chrome, Mozilla for Firefox). The content is encrypted between your server and your device. `PUSH_CONTACT` is the contact address the standard requires the server to send along; the default is a placeholder.
 - The preview is visible on the lock screen.
 - Times follow the clock of the computer running the app.
+- Reminders and check-ins belong to one persona. Deleting the persona deletes them.
 - Reminders asked for in a chat are worked out by the chat model in a second, short step after the reply (about one to two seconds, only on turns that mention reminding, checking in or texting). It can misread a request: check the note, and use Undo or the Reminders tab when it is wrong. A character has at most 25 running reminders per persona.
 - The signing keys for notifications are created on first use and kept in the database (`settings` table). Restoring an older database, or deleting them, means each device has to press Turn on again.
 

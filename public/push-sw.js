@@ -41,7 +41,11 @@ self.addEventListener('notificationclick', event => {
     }
 
     // Only ever open a page of this app.
-    const target = new URL(typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') ? url : '/', self.location.origin).href;
+    let target = self.location.origin + '/';
+    try {
+        const wanted = new URL(typeof url === 'string' ? url : '/', self.location.origin);
+        if (wanted.origin === self.location.origin) target = wanted.href;
+    } catch (e) { /* the start page */ }
     event.waitUntil(
         self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(pages => {
             const open = pages.find(page => page.url === target) || pages[0];
