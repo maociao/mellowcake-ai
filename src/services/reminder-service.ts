@@ -4,8 +4,8 @@ import { characters, chatSessions, reminderRuns, reminders } from '@/lib/db/sche
 import { CONFIG } from '@/config';
 import { Logger } from '@/lib/logger';
 import { getSetting, setSetting } from '@/lib/app-settings';
-import { DEFAULT_QUIET_HOURS, MAX_REMINDER_TEXT, MAX_UNANSWERED, describeSchedule, inQuietHours, isCheckIn, nextDue, validTime, type QuietHours, type Schedule } from '@/lib/reminder-schedule';
-import { claimsReminderSet, mentionsReminder, parseWhen, plainStopRequest } from '@/lib/reminder-when';
+import { DEFAULT_LEAD_MINUTES, describeLead, eventTime, leadMinutes, withLead, DEFAULT_QUIET_HOURS, MAX_REMINDER_TEXT, MAX_UNANSWERED, describeSchedule, inQuietHours, isCheckIn, nextDue, validTime, type QuietHours, type Schedule } from '@/lib/reminder-schedule';
+import { isRelative, claimsReminderSet, mentionsReminder, parseWhen, plainStopRequest } from '@/lib/reminder-when';
 import { scheduleOf } from './reminder-prompt';
 import { characterService } from './character-service';
 import { personaService } from './persona-service';
@@ -26,12 +26,12 @@ export type ChatNote = {
 };
 
 /** What a chat turn agreed on, as the model reported it. */
-export type Found = { set: { when: string; what: string }[]; untimed: string[]; stop: string[] };
+export type Found = { set: { when: string; what: string; notify?: string }[]; untimed: string[]; stop: string[] };
 
 const FOUND_SCHEMA = {
     type: 'object',
     properties: {
-        set: { type: 'array', items: { type: 'object', properties: { when: { type: 'string' }, what: { type: 'string' } }, required: ['when', 'what'] } },
+        set: { type: 'array', items: { type: 'object', properties: { when: { type: 'string' }, what: { type: 'string' }, notify: { type: 'string' } }, required: ['when', 'what', 'notify'] } },
         checkins: { type: 'array', items: { type: 'object', properties: { how: { type: 'string' }, what: { type: 'string' } }, required: ['how', 'what'] } },
         untimed: { type: 'array', items: { type: 'string' } },
         stop: { type: 'array', items: { type: 'string' } },
@@ -41,6 +41,22 @@ const FOUND_SCHEMA = {
 
 const MAX_PER_REPLY = 3;
 /** Words too common to tell one reminder from another. */
+// The user or the reply has to have said that the reminder should come early; a number from the model alone is not enough.
+const SAID_AHEAD = /\b(?:before|beforehand|early|earlier|ahead|prior|in advance|notice|heads[- ]up|warning)\b/i;
+/** Minutes between the time of the thing and the earlier time the message should come; 0 when the two do not fit. */
+function gapBefore(event: Schedule, notify: Schedule | null): number {
+    if (!notify) return 0;
+    let minutes = 0;
+    if (event.kind === 'once' && notify.kind === 'once') minutes = Math.round((new Date(event.at).getTime() - new Date(notify.at).getTime()) / 60_000);
+    else if (event.kind === 'fixed' && notify.kind === 'fixed' && event.days.join() === notify.days.join()) {
+        const of = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+        minutes = of(event.time) - of(notify.time);
+    }
+    return leadMinutes(minutes) || 0;
+}
+
+// "At seven sharp", "not early": the user wants it at the time itself.
+const SAID_EXACT = /\b(?:on the dot|sharp|not (?:early|before|ahead)|exactly at|right at|at the time itself|no (?:heads[- ]up|warning|notice))\b/i;
 const COMMON_WORDS = new Set(['your', 'the', 'and', 'for', 'you', 'reminder', 'reminders', 'remind', 'reminding', 'about', 'that', 'this', 'with', 'take', 'make', 'have', 'get', 'matt', 'more', 'some', 'stop', 'please']);
 /** A runaway model must not fill the ledger. */
 const MAX_PER_PERSONA = 25;
@@ -67,6 +83,13 @@ const PASS_SCHEMA = {
 };
 
 /** The columns that hold a schedule. */
+/** Whether a one-off has had its message. */
+async function sentOnce(row: ReminderRow): Promise<boolean> {
+    if (row.kind !== 'once' || row.nextDueAt) return false;
+    const [run] = await db.select({ id: reminderRuns.id }).from(reminderRuns).where(and(eq(reminderRuns.reminderId, row.id), isNotNull(reminderRuns.messageId))).limit(1);
+    return !!run;
+}
+
 function columnsOf(schedule: Schedule) {
     return {
         kind: schedule.kind,
@@ -76,6 +99,7 @@ function columnsOf(schedule: Schedule) {
         until: schedule.kind === 'loose' ? schedule.to : null,
         perDay: schedule.kind === 'loose' ? schedule.perDay : null,
         hours: schedule.kind === 'silence' ? schedule.hours : null,
+        leadMinutes: (schedule.kind === 'fixed' || schedule.kind === 'once') && schedule.lead ? schedule.lead : null,
     };
 }
 
@@ -139,7 +163,15 @@ export function reachOutNote(args: {
         `It is ${now.toLocaleDateString('en-US', { weekday: 'long' })}, ${clock(now)}.`,
         `Reason: ${charName} keeps a reminder for ${userName}: "${text}" (${describeSchedule(schedule)}).`,
     ];
-    if (now.getTime() - due.getTime() > LATE_MS) {
+    const event = eventTime(schedule, due);
+    const ahead = Math.round((event.getTime() - now.getTime()) / 60_000);
+    if (event.getTime() !== due.getTime()) {
+        // Sent ahead of time: the character has to know when it actually is.
+        const day = sameDay(event, now) ? '' : `${event.toLocaleDateString('en-US', { weekday: 'long' })} at `;
+        lines.push(ahead > 0
+            ? `This is the heads-up before it: it is at ${day}${clock(event)}, ${describeLead(ahead)} from now. Say how long ${userName} still has.`
+            : `It was for ${day}${clock(event)}${ahead < -LATE_MS / 60_000 ? `, ${describeLead(-ahead)} ago, and could not be sent before, so word it for the present moment` : ', which is now'}.`);
+    } else if (now.getTime() - due.getTime() > LATE_MS) {
         const when = sameDay(due, now) ? clock(due) : `${due.toLocaleDateString('en-US', { weekday: 'long' })} at ${clock(due)}`;
         lines.push(`It was due ${when} and could not be sent until now, so word it for the present moment.${missed > 1 ? ` (${missed} turns of this reminder went by unsent; this one message covers them.)` : ''}`);
     }
@@ -170,6 +202,15 @@ export const reminderService = {
         await setSetting('quiet_hours', quiet);
     },
 
+    /** How many minutes before its time a new one-off reminder goes out, unless it says otherwise. */
+    async defaultLead(): Promise<number> {
+        return leadMinutes((await getSetting<{ minutes?: unknown }>('reminder_lead', {})).minutes) ?? DEFAULT_LEAD_MINUTES;
+    },
+
+    async setDefaultLead(minutes: number) {
+        await setSetting('reminder_lead', { minutes });
+    },
+
     /** The ledger of one character, each entry with its latest runs. */
     async list(characterId: number) {
         const rows = await db.select().from(reminders).where(eq(reminders.characterId, characterId)).orderBy(reminders.id);
@@ -190,6 +231,7 @@ export const reminderService = {
                 from: row.kind === 'loose' ? row.time : null,
                 to: row.until,
                 hours: row.hours,
+                lead: row.leadMinutes || 0,
                 // A check-in that went unanswered too often waits for the user to write.
                 waiting: !!row.enabled && isCheckIn(row.kind) && !row.nextDueAt,
                 enabled: !!row.enabled,
@@ -225,6 +267,9 @@ export const reminderService = {
         if (!row) return null;
         const schedule = data.schedule || scheduleOf(row);
         const enabled = data.enabled ?? !!row.enabled;
+        // A one-off that went out ahead of its time is finished, although that time is still to
+        // come: only a new time or notice starts it again, not a change of text or a pause.
+        const finished = !data.schedule && await sentOnce(row);
         const [updated] = await db.update(reminders).set({
             personaId: data.personaId ?? row.personaId,
             text: data.text ?? row.text,
@@ -232,7 +277,7 @@ export const reminderService = {
             unanswered: 0,
             enabled,
             stoppedMessageId: enabled ? null : row.stoppedMessageId,
-            nextDueAt: schedule && enabled ? nextDue(schedule, now)?.toISOString() ?? null : null,
+            nextDueAt: schedule && enabled && !finished ? nextDue(schedule, now)?.toISOString() ?? null : null,
         }).where(eq(reminders.id, id)).returning();
         return updated;
     },
@@ -248,7 +293,7 @@ export const reminderService = {
         if (!on) return;
         for (const row of await db.select().from(reminders).where(eq(reminders.characterId, characterId))) {
             const schedule = scheduleOf(row);
-            await db.update(reminders).set({ unanswered: 0, nextDueAt: schedule && row.enabled ? nextDue(schedule, now)?.toISOString() ?? null : null }).where(eq(reminders.id, row.id));
+            await db.update(reminders).set({ unanswered: 0, nextDueAt: schedule && row.enabled && !(await sentOnce(row)) ? nextDue(schedule, now)?.toISOString() ?? null : null }).where(eq(reminders.id, row.id));
         }
     },
 
@@ -296,6 +341,7 @@ Look only at ${userName}'s last message and ${charName}'s reply to it, just abov
   "what" is a few words on what it is about, such as "see how you are doing".
   Leave it empty when ${userName} gives neither ("check in on me sometime"; that goes in "untimed"), and when only ${charName} offers to check in.
   "what" is a few words telling ${userName} what it is about, such as "do your squats".
+  "notify" is filled in only when one of them said in those two messages how long ahead of that time the message should come ("remind me half an hour before", "give me an hour's notice"): it is the time the message should arrive, in the same forms, while "when" stays the time of the thing itself. A dentist appointment on Friday at 2 pm with half an hour's notice is "when": "friday 14:00", "notify": "friday 13:30". Otherwise "notify" is "".
 "untimed": what ${userName} asked to be reminded of without naming any time, a few words each. These are not set.
 "stop": each reminder from the list of reminders ${charName} keeps that ${userName}'s last message asks to stop, cancel or drop, in the words of that list. It counts even if ${charName} hesitated, teased, or said they would still check in.
 Leave a list empty when it does not apply. A reminder that was only talked about, or is already on the list, goes in no list.
@@ -313,7 +359,7 @@ Answer with JSON only.`;
                 .map((item: { how?: unknown; what?: unknown }) => ({ when: text(item?.how), what: text(item?.what) || 'check in' }))
                 .filter((item: { when: string }) => isCheckIn(parseWhen(item.when, now)?.kind || ''));
             return {
-                set: [...(Array.isArray(data.set) ? data.set : []).map((item: { when?: unknown; what?: unknown }) => ({ when: text(item?.when), what: text(item?.what) }))
+                set: [...(Array.isArray(data.set) ? data.set : []).map((item: { when?: unknown; what?: unknown; notify?: unknown }) => ({ when: text(item?.when), what: text(item?.what), notify: text(item?.notify) }))
                     .filter((item: { when: string; what: string }) => item.when && item.what), ...checkIns].slice(0, MAX_PER_REPLY),
                 untimed: checkIns.length > 0 ? [] : (Array.isArray(data.untimed) ? data.untimed : []).map(text).filter(Boolean).slice(0, MAX_PER_REPLY),
                 // The model may quote a line of the list whole: "Do your squats (every weekday at 7:30 AM)".
@@ -348,7 +394,17 @@ Answer with JSON only.`;
 
         for (const item of found.set) {
             const text = item.what.slice(0, MAX_REMINDER_TEXT).trim();
-            const schedule = parseWhen(item.when, now);
+            const read = parseWhen(item.when, now);
+            // How long before. Said in so many words: the gap between the time of the thing and the
+            // time the message was asked for. Otherwise the usual lead for something at a set date
+            // and time; "in two hours" means in two hours, and a repeating reminder comes on the dot.
+            const saidAhead = !!context.said && SAID_AHEAD.test(context.said);
+            const exact = !!context.said && SAID_EXACT.test(context.said);
+            const named = saidAhead && read && item.notify ? gapBefore(read, parseWhen(item.notify, now)) : 0;
+            // Asked for ahead of time but with one time only: the model has usually worked the
+            // earlier time out itself ("an hour's notice for the haircut at 10" comes as 9:00).
+            const usual = read?.kind === 'once' && !isRelative(item.when) && !saidAhead ? await this.defaultLead() : 0;
+            const schedule = read && !isCheckIn(read.kind) ? withLead(read, exact ? 0 : named || usual) : read;
             if (!text || !schedule) {
                 notes.push({ action: 'unclear', text: text || item.when, when: item.when });
                 continue;
@@ -360,7 +416,16 @@ Answer with JSON only.`;
                 continue;
             }
             // Asked twice: the reminder is already there.
-            if (mine.some(row => live(row) && plain(row.text) === plain(text) && JSON.stringify(scheduleOf(row)) === JSON.stringify(schedule))) continue;
+            const same = mine.find(row => { const own = scheduleOf(row); return live(row) && plain(row.text) === plain(text) && !!own && JSON.stringify(withLead(own, 0)) === JSON.stringify(withLead(schedule, 0)); });
+            if (same) {
+                // Asked again with a different notice: the reminder that is there gets it, not a second one.
+                const wanted = 'lead' in schedule ? schedule.lead || 0 : 0;
+                if ((named || exact) && wanted !== (same.leadMinutes || 0)) {
+                    await this.update(same.id, { schedule }, now);
+                    notes.push({ action: 'set', reminderId: same.id, text: same.text, when });
+                }
+                continue;
+            }
             if (mine.filter(live).length + notes.filter(note => note.action === 'set').length >= MAX_PER_PERSONA) {
                 notes.push({ action: 'full', text, when });
                 continue;
@@ -485,7 +550,8 @@ Answer with JSON only.`;
             const row = due.reminder;
             const schedule = scheduleOf(row);
             const [sent] = await db.select({ id: reminderRuns.id }).from(reminderRuns).where(and(eq(reminderRuns.reminderId, row.id), eq(reminderRuns.dueAt, row.nextDueAt || ''))).limit(1);
-            const retry = row.kind === 'once' && !sent && now.getTime() - new Date(row.nextDueAt || now).getTime() < RETRY_ONCE_FOR_MS;
+            // Counted from the time it was for: each retry moves next_due_at, so that cannot be the measure.
+            const retry = row.kind === 'once' && !sent && now.getTime() - new Date(row.at || row.nextDueAt || now).getTime() < RETRY_ONCE_FOR_MS;
             const next = retry ? new Date(now.getTime() + RETRY_ONCE_MS)
                 : schedule && row.kind !== 'once' ? nextDue(schedule, now, { unanswered: row.unanswered, usedAt: now }) : null;
             await db.update(reminders).set({ nextDueAt: next?.toISOString() ?? null }).where(eq(reminders.id, row.id));
@@ -501,7 +567,8 @@ Answer with JSON only.`;
         const due = new Date(row.nextDueAt || now.toISOString());
         const checkIn = isCheckIn(row.kind);
         // For a check-in, what comes next depends on whether this one goes out; worked out below.
-        const next = schedule && !checkIn ? nextDue(schedule, now)?.toISOString() ?? null : null;
+        // A one-off is over once it has gone out, also when that was ahead of its time.
+        const next = schedule && !checkIn && schedule.kind !== 'once' ? nextDue(schedule, now)?.toISOString() ?? null : null;
         if (schedule && checkIn && (row.unanswered >= MAX_UNANSWERED || now.getTime() - due.getTime() > STALE_CHECK_IN_MS)) {
             // Unanswered too often: wait for the user. Held back (quiet hours, computer off): a
             // new moment rather than a burst of messages the minute quiet hours end.

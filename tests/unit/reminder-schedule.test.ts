@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeSchedule, inQuietHours, nextDue, parseSchedule, reminderText } from '@/lib/reminder-schedule';
+import { describeLead, describeSchedule, eventTime, inQuietHours, nextDue, parseSchedule, reminderText, withLead } from '@/lib/reminder-schedule';
 
 // January 4, 2027 is a Monday. Dates are built from local parts, like the code under test.
 const at = (day: number, hour: number, minute = 0) => new Date(2027, 0, day, hour, minute);
@@ -114,5 +114,45 @@ describe('check-ins', () => {
         expect(parseSchedule({ kind: 'silence', hours: 6 })).toEqual(quiet);
         expect(typeof parseSchedule({ kind: 'loose', perDay: 0, from: '09:00', to: '21:00' })).toBe('string');
         expect(typeof parseSchedule({ kind: 'silence', hours: 1000 })).toBe('string');
+    });
+});
+
+describe('a reminder sent ahead of its time', () => {
+    const dinner = { kind: 'once' as const, at: at(4, 19).toISOString(), lead: 15 };
+
+    it('goes out that many minutes before, once', () => {
+        expect(nextDue(dinner, at(4, 10))).toEqual(at(4, 18, 45));
+        expect(eventTime(dinner, at(4, 18, 45))).toEqual(at(4, 19));
+    });
+
+    it('goes out at the time itself when less than that is left', () => {
+        expect(nextDue(dinner, at(4, 18, 50))).toEqual(at(4, 19));
+        expect(nextDue(dinner, at(4, 19))).toBeNull();
+    });
+
+    it('moves a repeating reminder forward and never sends the same turn twice', () => {
+        const squats = { ...weekdays, lead: 15 };
+        expect(nextDue(squats, at(4, 6))).toEqual(at(4, 7, 15));
+        // Sent at 7:15 (or a minute late): the next one is tomorrow's, not today's 7:30.
+        expect(nextDue(squats, at(4, 7, 15))).toEqual(at(5, 7, 15));
+        expect(nextDue(squats, at(4, 7, 16))).toEqual(at(5, 7, 15));
+        expect(eventTime(squats, at(5, 7, 15))).toEqual(at(5, 7, 30));
+        // A lead that reaches back over midnight.
+        expect(nextDue({ kind: 'fixed', days: [1], time: '00:10', lead: 30 }, at(3, 12))).toEqual(at(3, 23, 40));
+    });
+
+    it('is described, and left out when there is none', () => {
+        expect(describeSchedule(dinner)).toBe('once, on Monday, January 4 at 7:00 PM, sent 15 minutes before');
+        expect(describeSchedule({ ...weekdays, lead: 90 })).toBe('every weekday at 7:30 AM, sent 1 hour 30 minutes before');
+        expect(describeLead(60)).toBe('1 hour');
+        expect(withLead(dinner, 0)).toEqual({ kind: 'once', at: dinner.at });
+        expect(withLead({ kind: 'silence', hours: 6 }, 15)).toEqual({ kind: 'silence', hours: 6 });
+    });
+
+    it('is checked when it comes from a client', () => {
+        expect(parseSchedule({ kind: 'once', at: dinner.at, lead: 30 })).toEqual({ ...dinner, lead: 30 });
+        expect(parseSchedule({ kind: 'once', at: dinner.at, lead: 0 })).toEqual({ kind: 'once', at: dinner.at });
+        expect(parseSchedule({ kind: 'fixed', days: [1], time: '07:30' })).toEqual({ kind: 'fixed', days: [1], time: '07:30' });
+        for (const lead of [-5, 1.5, 100000, 'soon']) expect(typeof parseSchedule({ kind: 'once', at: dinner.at, lead })).toBe('string');
     });
 });

@@ -15,6 +15,7 @@ import { GET as listReminders, POST as createReminder } from '@/app/api/reminder
 import { DELETE as deleteReminder, PUT as updateReminder } from '@/app/api/reminders/[id]/route';
 import { PUT as setReachOut } from '@/app/api/reminders/reach-out/route';
 import { PUT as setQuiet } from '@/app/api/reminders/quiet-hours/route';
+import { PUT as setLead } from '@/app/api/reminders/lead/route';
 import { POST as markDone } from '@/app/api/reminders/runs/[id]/route';
 import { DELETE as unsubscribe, GET as pushInfo, POST as subscribe } from '@/app/api/push/route';
 import { GET as getChat } from '@/app/api/chats/[id]/route';
@@ -205,6 +206,77 @@ describe('sending', () => {
     });
 });
 
+describe('a reminder sent ahead of its time', () => {
+    const addOnce = async (characterId: number, personaId: number, extra: object = {}) =>
+        (await (await createReminder(request('/api/reminders', 'POST', { characterId, personaId, text: 'Dinner with Zoe', kind: 'once', at: at(4, 19).toISOString(), ...extra }))).json()).reminders.at(-1);
+
+    it('goes out 15 minutes before a one-off, once, and tells the character when it is', async () => {
+        const { character, persona, reminder } = await setUp(at(4, 10));
+        // A repeating reminder is left on the dot.
+        expect(new Date(reminder.nextDueAt)).toEqual(at(5, 7, 30));
+        const once = await addOnce(character.id, persona.id);
+        expect(once).toMatchObject({ lead: 15, when: 'once, on Monday, January 4 at 7:00 PM, sent 15 minutes before' });
+        expect(new Date(once.nextDueAt)).toEqual(at(4, 18, 45));
+
+        const prompts: string[] = [];
+        vi.spyOn(llmService, 'chat').mockImplementation(async (_model, messages) => { prompts.push(messages.map(m => m.content).join('\n')); return 'Dinner in fifteen minutes!'; });
+        expect(await tickAt(at(4, 18, 44))).toBe('none');
+        expect(await tickAt(at(4, 18, 45))).toBe('sent');
+        expect(prompts[0]).toContain('This is the heads-up before it: it is at 7:00 PM, 15 minutes from now.');
+        // Not again at seven.
+        expect((await reminderService.get(once.id))!.nextDueAt).toBeNull();
+        expect(await tickAt(at(4, 19, 1))).toBe('none');
+    });
+
+    it('stays finished when it is edited or paused after going out early', async () => {
+        const { character, persona } = await setUp(at(4, 10));
+        const once = await addOnce(character.id, persona.id);
+        vi.spyOn(llmService, 'chat').mockResolvedValue('Dinner soon!');
+        expect(await tickAt(at(4, 18, 47))).toBe('sent');
+        vi.setSystemTime(at(4, 18, 50));
+        await updateReminder(request(`/api/reminders/${once.id}`, 'PUT', { text: 'Dinner with Zoe at her place' }), params(once.id));
+        await updateReminder(request(`/api/reminders/${once.id}`, 'PUT', { enabled: false }), params(once.id));
+        await updateReminder(request(`/api/reminders/${once.id}`, 'PUT', { enabled: true }), params(once.id));
+        await setReachOut(request('/api/reminders/reach-out', 'PUT', { characterId: character.id, on: true }));
+        expect((await reminderService.get(once.id))!.nextDueAt).toBeNull();
+        expect(await tickAt(at(4, 19, 1))).toBe('none');
+        // A new time starts it again.
+        await updateReminder(request(`/api/reminders/${once.id}`, 'PUT', { kind: 'once', at: at(4, 21).toISOString(), lead: 15 }), params(once.id));
+        expect(new Date((await reminderService.get(once.id))!.nextDueAt!)).toEqual(at(4, 20, 45));
+    });
+
+    it('follows the setting, and each reminder can have its own', async () => {
+        const { character, persona } = await setUp(at(4, 10));
+        expect((await (await setLead(request('/api/reminders/lead', 'PUT', { minutes: 30 }))).json()).defaultLead).toBe(30);
+        expect((await (await listReminders(request(`/api/reminders?characterId=${character.id}`))).json()).defaultLead).toBe(30);
+        expect(new Date((await addOnce(character.id, persona.id)).nextDueAt)).toEqual(at(4, 18, 30));
+        const own = await addOnce(character.id, persona.id, { lead: 0 });
+        expect(own).toMatchObject({ lead: 0, when: 'once, on Monday, January 4 at 7:00 PM' });
+        expect(new Date(own.nextDueAt)).toEqual(at(4, 19));
+        // Changed afterwards in the list.
+        const res = await updateReminder(request(`/api/reminders/${own.id}`, 'PUT', { kind: 'once', at: at(4, 19).toISOString(), lead: 60 }), params(own.id));
+        expect(new Date((await res.json()).reminders.at(-1).nextDueAt)).toEqual(at(4, 18));
+        expect((await setLead(request('/api/reminders/lead', 'PUT', { minutes: -1 }))).status).toBe(400);
+        await setLead(request('/api/reminders/lead', 'PUT', { minutes: 15 }));
+    });
+
+    it('goes out at the time itself when it is set with less time left than that', async () => {
+        const { character, persona } = await setUp(at(4, 18, 50));
+        expect(new Date((await addOnce(character.id, persona.id)).nextDueAt)).toEqual(at(4, 19));
+    });
+
+    it('works for a repeating reminder that is given one', async () => {
+        const { reminder } = await setUp(at(4, 6));
+        const res = await updateReminder(request(`/api/reminders/${reminder.id}`, 'PUT', { kind: 'fixed', days: [1, 2, 3, 4, 5], time: '07:30', lead: 15 }), params(reminder.id));
+        expect(new Date((await res.json()).reminders[0].nextDueAt)).toEqual(at(4, 7, 15));
+        const prompts: string[] = [];
+        vi.spyOn(llmService, 'chat').mockImplementation(async (_model, messages) => { prompts.push(messages.map(m => m.content).join('\n')); return 'Squats soon.'; });
+        expect(await tickAt(at(4, 7, 16))).toBe('sent');
+        expect(prompts[0]).toContain('it is at 7:30 AM, 14 minutes from now');
+        expect(new Date((await reminderService.get(reminder.id))!.nextDueAt!)).toEqual(at(5, 7, 15));
+    });
+});
+
 describe('when sending goes wrong', () => {
     it('moves a failing reminder on so the others still go out', async () => {
         const { character, persona, reminder } = await setUp(at(4, 6));
@@ -226,6 +298,22 @@ describe('when sending goes wrong', () => {
             expect(await tickAt(at(4, 7, 40))).toBe('skipped');
             expect(await reminderService.get(reminder.id)).toMatchObject({ enabled: false, nextDueAt: null });
         }
+    });
+});
+
+describe('a one-off that cannot be sent', () => {
+    it('is tried again for an hour after its time and then given up', async () => {
+        const { character, persona, reminder } = await setUp(at(4, 10));
+        await deleteReminder(request(`/api/reminders/${reminder.id}`, 'DELETE'), params(reminder.id));
+        const res = await createReminder(request('/api/reminders', 'POST', { characterId: character.id, personaId: persona.id, text: 'Dinner', kind: 'once', at: at(4, 19).toISOString(), lead: 0 }));
+        const [once] = (await res.json()).reminders;
+        vi.spyOn(reminderService, 'deliver').mockRejectedValue(new Error('boom'));
+        expect(await tickAt(at(4, 19))).toBe('skipped');
+        expect(new Date((await reminderService.get(once.id))!.nextDueAt!)).toEqual(at(4, 19, 10));
+        expect(await tickAt(at(4, 19, 50))).toBe('skipped');
+        expect((await reminderService.get(once.id))!.nextDueAt).not.toBeNull();
+        expect(await tickAt(at(4, 20, 1))).toBe('skipped');
+        expect((await reminderService.get(once.id))!.nextDueAt).toBeNull();
     });
 });
 

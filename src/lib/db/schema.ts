@@ -200,6 +200,7 @@ export const reminders = sqliteTable('reminders', {
     perDay: integer('per_day'), // loose: check-ins a day
     hours: real('hours'), // silence: hours without a message from the user
     unanswered: integer('unanswered').default(0).notNull(), // check-ins sent since the user last wrote
+    leadMinutes: integer('lead_minutes'), // fixed and once: sent this many minutes before the time named (null = 0)
     at: text('at'), // once: ISO date-time
     enabled: integer('enabled', { mode: 'boolean' }).default(true),
     createdBy: text('created_by').default('user').notNull(), // 'user' (on the Reminders tab) | 'chat' (by a tag in a reply)

@@ -1,18 +1,18 @@
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { reminders } from '@/lib/db/schema';
-import { describeSchedule, validTime, type Schedule } from '@/lib/reminder-schedule';
+import { describeSchedule, validTime, withLead, type Schedule } from '@/lib/reminder-schedule';
 
-type Row = Pick<typeof reminders.$inferSelect, 'kind' | 'days' | 'time' | 'at' | 'perDay' | 'until' | 'hours'>;
+type Row = Pick<typeof reminders.$inferSelect, 'kind' | 'days' | 'time' | 'at' | 'perDay' | 'until' | 'hours' | 'leadMinutes'>;
 
 export function scheduleOf(row: Row): Schedule | null {
-    if (row.kind === 'once') return row.at ? { kind: 'once', at: row.at } : null;
+    if (row.kind === 'once') return row.at ? withLead({ kind: 'once', at: row.at }, row.leadMinutes || 0) : null;
     if (row.kind === 'loose') return row.perDay && validTime(row.time) && validTime(row.until) ? { kind: 'loose', perDay: row.perDay, from: row.time, to: row.until } : null;
     if (row.kind === 'silence') return row.hours ? { kind: 'silence', hours: row.hours } : null;
     let days: number[] = [];
     try { days = JSON.parse(row.days || '[]'); } catch { /* treated as no days */ }
     if (!validTime(row.time) || !Array.isArray(days) || days.length === 0) return null;
-    return { kind: 'fixed', days, time: row.time };
+    return withLead({ kind: 'fixed', days, time: row.time }, row.leadMinutes || 0);
 }
 
 /**
