@@ -116,7 +116,7 @@ describe('sending', () => {
         const data = await (await getChat(request(`/api/chats/${session.id}`), params(session.id))).json();
         const last = data.messages.at(-1);
         expect(last).toMatchObject({ role: 'assistant', content: 'Squats, Matt. Now.', name: 'Zoe' });
-        expect(data.reminderRuns).toEqual([{ runId: expect.any(Number), messageId: last.id, doneAt: null, text: 'Do your squats' }]);
+        expect(data.reminderRuns).toEqual([{ runId: expect.any(Number), messageId: last.id, doneAt: null, text: 'Do your squats', kind: 'fixed' }]);
 
         expect(send).toHaveBeenCalledTimes(1);
         const [target, body] = send.mock.calls[0];

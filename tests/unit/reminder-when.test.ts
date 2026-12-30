@@ -50,6 +50,23 @@ describe('"tomorrow" said after midnight', () => {
     });
 });
 
+describe('check-ins without a clock time', () => {
+    it('reads how often, or after how long', () => {
+        expect(parseWhen('2 times a day', now)).toEqual({ kind: 'loose', perDay: 2, from: '09:00', to: '21:00' });
+        expect(parseWhen('1 times a day', now)).toEqual({ kind: 'loose', perDay: 1, from: '09:00', to: '21:00' });
+        expect(parseWhen('twice a day', now)).toEqual({ kind: 'loose', perDay: 2, from: '09:00', to: '21:00' });
+        expect(parseWhen('once per day', now)).toEqual({ kind: 'loose', perDay: 1, from: '09:00', to: '21:00' });
+        expect(parseWhen('after 6 hours quiet', now)).toEqual({ kind: 'silence', hours: 6 });
+        expect(parseWhen('after 2 days of silence', now)).toEqual({ kind: 'silence', hours: 48 });
+        expect(parseWhen('9 times a day', now)).toBeNull();
+    });
+
+    it('leaves the timed forms alone', () => {
+        expect(parseWhen('every day 07:30', now)).toEqual(fixed([0, 1, 2, 3, 4, 5, 6], '07:30'));
+        expect(parseWhen('in 2 hours', now)).toEqual(once(4, 12));
+    });
+});
+
 describe('plainStopRequest', () => {
     it('finds what a plain request names', () => {
         expect(plainStopRequest('Stop reminding me about the stretches, I have got that covered now.')).toBe('the stretches');
