@@ -44,6 +44,8 @@ export interface BuildContextInput {
     numPredict: number;
     /** How to prompt when the history ends on the character's own message. Default 'continue'. */
     passStyle?: 'continue' | 'nudge';
+    /** The character writes unprompted (a reminder): why, and how the message should read. */
+    reachOut?: string;
     /** Voice call: replies are spoken aloud, so they must be short and contain speech only. */
     callMode?: boolean;
     /** The character may ask for an internet search by writing a [SEARCH: ...] tag. */
@@ -245,7 +247,8 @@ export const contextManager = {
         }
 
         // No pictures during a voice call.
-        if (mode === 'chat' && !input.callMode) sys.push(`\n${IMAGE_GEN_INSTRUCTION}`);
+        // No pictures in a call, nor with a message the character sends unprompted.
+        if (mode === 'chat' && !input.callMode && !input.reachOut) sys.push(`\n${IMAGE_GEN_INSTRUCTION}`);
         if (mode === 'chat' && input.webSearch) sys.push(`\n${webSearchInstruction(userName)}`);
 
         const summary = (input.summary || '').trim();
@@ -295,7 +298,9 @@ export const contextManager = {
         const lastInHistory = history[history.length - 1];
         const passTurn = mode === 'chat' && lastInHistory?.role === 'assistant';
         const nudge = passTurn && input.passStyle === 'nudge';
-        if (nudge) {
+        if (input.reachOut && mode === 'chat') {
+            turn.push(`\n${input.reachOut}`);
+        } else if (nudge) {
             turn.push(`\n${userName} gave no reply. Write what ${charName} says or does next. Mention the silence briefly at most, then move things forward. Never repeat sentences from ${charName}'s earlier messages, and do not speak or act for ${userName}. ${styleLine}`);
         } else if (input.callMode && mode === 'chat') {
             // Placed here, late in the prompt, so it outweighs the written style of the history.
@@ -311,7 +316,7 @@ export const contextManager = {
         const turnContent = turn.join('\n');
         // Chat templates expect the user to speak before the model does; this stand-in is never saved.
         const passNudge: ChatMessage | null = passTurn
-            ? { role: 'user', content: `(${userName} stays silent.)` }
+            ? { role: 'user', content: input.reachOut ? `(${userName} has not written. ${charName} sends a message.)` : `(${userName} stays silent.)` }
             : null;
 
         // ---------- History window ----------
@@ -369,7 +374,7 @@ export const contextManager = {
             });
         }
 
-        if (passNudge && nudge) out.push(passNudge);
+        if (passNudge && (nudge || input.reachOut)) out.push(passNudge);
 
         // Insert the per-turn block just before the latest turn from the other party.
         const otherRole = 'user'; // in both modes the party we answer is mapped to "user"

@@ -40,6 +40,11 @@ export const CONFIG = {
     COMFY_FACE_WEIGHT: Number(process.env.COMFY_FACE_WEIGHT ?? 0.75),
     // Internet search for characters. Needs the SearXNG service from scripts/setup-searxng.sh.
     WEB_SEARCH: process.env.WEB_SEARCH === 'true',
+    // Reminders: characters that are allowed to may write to the user on a schedule.
+    REMINDERS: process.env.REMINDERS !== 'false',
+    // Contact given to the push services (Google, Mozilla) with each notification, as the
+    // standard requires. A mailto: or https: address; it is never shown to anyone.
+    PUSH_CONTACT: process.env.PUSH_CONTACT || 'mailto:admin@example.com',
     // Pictures sent in a chat are described by this vision model; empty switches the feature off.
     OLLAMA_VISION_MODEL: (process.env.OLLAMA_VISION_MODEL || '').trim(),
     // The vision model runs on the CPU by default, so it does not push the chat model off the GPU.

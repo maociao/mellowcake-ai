@@ -21,6 +21,8 @@ const withPWA = require("@ducanh2912/next-pwa").default({
     disableDevLogs: true,
     skipWaiting: true,
     clientsClaim: true,
+    // Notifications: the generated worker loads this small hand-written file (public/push-sw.js).
+    importScripts: ["/push-sw.js"],
     // Replaces the default list: only Next's own build files (named by content hash, no user
     // data) are cached. Pages, API calls and media always go to the server.
     runtimeCaching: [

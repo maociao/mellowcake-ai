@@ -42,6 +42,8 @@ export interface PrepareInput {
     callMode?: boolean;
     /** Let the character search the internet for this reply. */
     webSearch?: boolean;
+    /** The character writes unprompted: the note that says why (see reminder-service). */
+    reachOut?: string;
     logger?: PerformanceLogger;
 }
 
@@ -174,6 +176,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         diary,
         excerpts,
         lastSeenGap,
+        reachOut: input.reachOut,
         responseStyle: (session.responseStyle as 'short' | 'long') || 'long',
         numCtx,
         numPredict: input.numPredict,
@@ -399,6 +402,13 @@ const maintenanceState: {
     running: Set<number>;
     lastActivity: number;
 } = ((globalThis as Record<string, unknown>).__mellowcakeMaintenance ??= { pending: new Map(), running: new Set(), lastActivity: 0 }) as never;
+
+/** True while someone is chatting or background work is using the models. */
+export function chatBusy(quietMs: number): boolean {
+    const since = Date.now() - maintenanceState.lastActivity;
+    // A negative gap means the clock was set back; that is not a conversation.
+    return (since >= 0 && since < quietMs) || maintenanceState.running.size > 0;
+}
 
 /** Call whenever a chat request arrives; background work waits for the chat to go quiet. */
 export function noteChatActivity() {

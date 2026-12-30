@@ -81,6 +81,15 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
 - Because the address is in the message text, both cleanups see the file as in use.
 - Stream event: `viewing` while pictures are being described.
 
+### 9. Reminders and notifications
+- Tables: `reminders` (one persona each; `kind` is `fixed` (weekdays + time of day) or `once`; `next_due_at` is what the scheduler reads), `reminder_runs` (one row per message sent: `message_id`, `done_at`), `push_subscriptions` (one per device), and `characters.can_reach_out` (off by default; nothing is ever sent for a character without it).
+- `reminderService.tick()` (`src/services/reminder-service.ts`) runs once a minute from `instrumentation.ts` and sends **at most one** due reminder. It returns without sending inside quiet hours (`settings` key `quiet_hours`), while a chat request arrived in the last 90 seconds or maintenance is running (`chatBusy` in `chat-pipeline.ts`), and it skips a reminder that is more than a day late. Missed turns collapse into one message because `next_due_at` is always recomputed from now.
+- All schedule arithmetic is in `src/lib/reminder-schedule.ts`: pure functions in the server's local time that take `now` as an argument. Tests drive time with `vi.setSystemTime` and `tick(now)`.
+- The message is generated with the normal prompt: `prepareContext({ reachOut })` puts the note from `reachOutNote()` in the per-turn block and leaves out the picture instruction. It is saved as an ordinary assistant message in the most recent session of that character and persona; what makes it a reminder is its `reminder_runs` row, which `GET /api/chats/[id]` returns as `reminderRuns`.
+- Push: `src/services/push-service.ts` uses `web-push`. The signing keys are created on first use and kept in `settings` (`push_keys`). **`allowedEndpoint` limits subscriptions to the real push services**, because the server posts to that address. A device answering 404/410 is forgotten.
+- Service worker: `public/push-sw.js` is hand-written and loaded by the generated worker (`importScripts` in `next.config.ts`); it must stay in `PUBLIC_PATHS` in `middleware.ts`. It shows the notification, posts `mellowcake-push` / `mellowcake-open` to open pages (the chat page reloads its messages), and calls `POST /api/reminders/runs/[id]` for the Done button.
+- Planned next: creating reminders from chat with a tag, and loose check-ins with back-off. `reminders.kind` and `created_by` are there for those.
+
 ### 7. Web Search
 - Off unless `WEB_SEARCH=true`. The system prompt then tells the model to write `[SEARCH: query]` instead of a reply (`webSearchInstruction` in `context-manager.ts`).
 - `streamReply` in `chat-pipeline.ts` watches the stream for the tag (`src/lib/search-tag.ts`), stops the generation, runs `research()` (`src/services/web-search.ts`), appends the findings to the last message of that one prompt and generates again. One search per reply.

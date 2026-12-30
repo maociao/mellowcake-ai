@@ -63,6 +63,44 @@ function ensureSchema() {
             created_at text DEFAULT CURRENT_TIMESTAMP
         );
     `);
+    addColumn('characters', 'can_reach_out', 'integer DEFAULT 0');
+    sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS settings (
+            key text PRIMARY KEY NOT NULL,
+            value text NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS reminders (
+            id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+            character_id integer NOT NULL REFERENCES characters(id) ON DELETE cascade,
+            persona_id integer DEFAULT 0 NOT NULL,
+            kind text DEFAULT 'fixed' NOT NULL,
+            text text NOT NULL,
+            days text,
+            time text,
+            at text,
+            enabled integer DEFAULT 1,
+            created_by text DEFAULT 'user' NOT NULL,
+            next_due_at text,
+            created_at text DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS reminder_runs (
+            id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+            reminder_id integer NOT NULL REFERENCES reminders(id) ON DELETE cascade,
+            due_at text NOT NULL,
+            sent_at text NOT NULL,
+            session_id integer,
+            message_id integer,
+            done_at text
+        );
+        CREATE TABLE IF NOT EXISTS push_subscriptions (
+            id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+            endpoint text NOT NULL UNIQUE,
+            p256dh text NOT NULL,
+            auth text NOT NULL,
+            label text,
+            created_at text DEFAULT CURRENT_TIMESTAMP
+        );
+    `);
     addColumn('character_looks', 'outfit', 'text');
     addColumn('character_looks', 'scene', 'text');
     addColumn('character_looks', 'pose', 'text');

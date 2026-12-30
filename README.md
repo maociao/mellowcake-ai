@@ -20,6 +20,7 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
   - **Fact recall** – **Hindsight**, a graph-based memory engine, supplies the few most relevant memories each turn.
   - **Verbatim recall** – full-text search quotes matching moments from old chats. Messages are never deleted; older ones are folded into a rolling summary.
   - **Time awareness** – the character knows today's date and how long it has been since you last talked.
+- **Reminders and Notifications**: A character you allow can keep reminders for you ("squats every weekday at 7:30") and write to you when one is due. The message lands in your chat and arrives as a push notification on your phone or desktop, with a Done button.
 - **Streaming Replies**: Responses appear as they are generated.
 - **Pass Your Turn**: With the message box empty, the send button becomes a pass button and the character continues by itself, picking up where its last message stopped. The continuation is an ordinary message, so regenerate, swipes and voice work on it.
 - **Any Ollama Model**: Prompts are sent as chat messages, so the model's own template is applied (Llama 3, Mistral, ChatML, Gemma...).
@@ -251,6 +252,28 @@ Things to know:
 - By default the vision model runs on the CPU (`VISION_ON_CPU=true`), so the chat model stays loaded on the GPU. Expect 15 to 30 seconds per picture; the page shows that the character is looking at it.
 - Up to 4 pictures per message, 8 MB each, JPEG, PNG or WebP. Not available during a call.
 - Pictures stay on your machine and are kept for as long as their message exists.
+
+### 9. Reminders and Notifications
+
+Characters can write to you first when a reminder is due. Nothing needs installing; it is part of the app and on by default (`REMINDERS=false` switches the scheduler off).
+
+Setting it up:
+1. **On each device** that should get notifications, open Settings (or a character's Reminders tab) and press **Turn on** under "Notifications on this device". The browser asks for permission once. On Android use Chrome; on a desktop the browser has to be running.
+2. **For each character** that may write to you, open the character, go to the **Reminders** tab and switch on "*Name* can message me". Characters are silent until you do.
+3. **Add reminders** on that tab: what it is for, which days and what time (or a single date and time), and which persona it is for.
+
+How it behaves:
+- When a reminder is due, the character writes a short message in the most recent chat with that persona, and every device that opted in gets a notification with a preview. Tapping it opens the chat.
+- The message has a **Done** button, in the chat and on the notification. The Reminders tab shows the recent history, and the character is told how you have been doing the next time it writes.
+- **Quiet hours** (10 pm to 7 am unless you change them, one setting for all characters) hold everything back. A reminder that falls in them, or while the computer was off, is sent once at the next allowed moment and worded for the actual time. One that is more than a day late is skipped.
+- Nothing is sent while you are in the middle of a conversation, and at most one message goes out per minute.
+
+Things to know:
+- The computer running the app has to be on: the chat model writes the message at the moment it is due. If the model cannot be reached, the reminder is sent as plain text.
+- Notifications travel through the browser maker's push service (Google for Chrome, Mozilla for Firefox). The content is encrypted between your server and your device. `PUSH_CONTACT` is the contact address the standard requires the server to send along; the default is a placeholder.
+- The preview is visible on the lock screen.
+- Times follow the clock of the computer running the app.
+- The signing keys for notifications are created on first use and kept in the database (`settings` table). Restoring an older database, or deleting them, means each device has to press Turn on again.
 
 ## Running the Application
 
