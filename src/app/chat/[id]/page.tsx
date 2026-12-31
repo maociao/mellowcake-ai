@@ -2324,7 +2324,7 @@ export default function ChatPage() {
                                             <div className="mb-4 bg-gray-900 p-4 rounded-lg space-y-3">
                                                 <div className="flex justify-between text-sm text-gray-400 mb-1">
                                                     <span>Context Usage</span>
-                                                    <span>{Math.round(stats.breakdown.total / 4)} / {stats.contextLimit} tokens ({stats.breakdown.total} chars)</span>
+                                                    <span>{stats.promptTokens ? stats.promptTokens : `~${Math.round(stats.breakdown.total / 4)}`} / {stats.contextLimit} tokens ({stats.breakdown.total} chars)</span>
                                                 </div>
                                                 <div className="w-full bg-gray-700 rounded-full h-4 overflow-hidden flex">
                                                     <div style={{ width: `${(stats.breakdown.system / 4 / stats.contextLimit) * 100}%` }} className="bg-red-500 h-full" title={`System: ${Math.round(stats.breakdown.system / 4)} tokens`} />

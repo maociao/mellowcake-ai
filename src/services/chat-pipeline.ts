@@ -10,7 +10,7 @@ import { profileService } from './profile-service';
 import { rawSqlite } from '@/lib/db';
 import { diaryService } from './diary-service';
 import { excerptService } from './excerpt-service';
-import { contextManager, formatTimeAgo, parseDbDate, cleanMessageContent, estimateTokens, withoutSearchReminders, type BuildContextResult } from '@/lib/context-manager';
+import { contextManager, formatTimeAgo, parseDbDate, cleanMessageContent, estimateTokens, charsPerTokenFrom, withoutSearchReminders, type BuildContextResult, type PromptSample } from '@/lib/context-manager';
 import { trimResponse, sanitizeQuotes } from '@/lib/text-utils';
 import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
@@ -53,6 +53,8 @@ export interface PrepareInput {
 export interface PreparedContext extends BuildContextResult {
     /** Context window the prompt was built for; send this as num_ctx. */
     numCtx: number;
+    /** Characters per token the prompt was sized with. */
+    charsPerToken: number;
     linkedCharacter: Character | null;
     memoryCount: number;
     /** Only on a pass turn: the prompt to use if continuing the last message yields nothing. */
@@ -169,6 +171,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
 
     noteChatActivity();
     const numCtx = await getContextLimit(input.model);
+    const charsPerToken = measuredCharsPerToken(input.model);
 
     logger?.startTimer('context_construction');
     const buildInput: Parameters<typeof contextManager.buildChatMessages>[0] = {
@@ -190,6 +193,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
         reminderTool,
         responseStyle: (session.responseStyle as 'short' | 'long') || 'long',
         numCtx,
+        charsPerToken,
         numPredict: input.numPredict,
         callMode: input.callMode,
         // Not on a pass turn: there is no question to look anything up for.
@@ -214,7 +218,7 @@ export async function prepareContext(input: PrepareInput): Promise<PreparedConte
     }
 
     return {
-        ...built, numCtx, linkedCharacter, memoryCount: memories.length, passFallbackMessages,
+        ...built, numCtx, charsPerToken, linkedCharacter, memoryCount: memories.length, passFallbackMessages,
         webSearch: buildInput.webSearch === true,
         reminders: !!reminderTool,
         userName: persona?.name || 'User',
@@ -290,11 +294,41 @@ export function webSearchOn(requested: boolean | undefined): boolean {
     return CONFIG.WEB_SEARCH && requested !== false;
 }
 
+const CALIBRATION_SAMPLES = 20;
+const CALIBRATION_LOOKBACK = 400;
+
+/**
+ * How many characters of this model's prompts make one token, from the token counts Ollama
+ * reported for its latest replies (kept with each reply in `prompt_used`). The fixed estimate
+ * left about 30% of the window unused; see `charsPerTokenFrom` for when it is still used.
+ */
+export function measuredCharsPerToken(model: string): number {
+    try {
+        const rows = rawSqlite.prepare(`
+            select json_extract(prompt_used, '$.promptTokens') as tokens,
+                   json_extract(prompt_used, '$.contextLimit') as "limit",
+                   json_array_length(prompt_used, '$.messages') as messages,
+                   (select sum(length(json_extract(value, '$.content'))) from json_each(prompt_used, '$.messages')) as chars
+            from chat_messages
+            where id > (select coalesce(max(id), 0) from chat_messages) - ?
+              and role = 'assistant' and prompt_used is not null and json_valid(prompt_used)
+              and json_extract(prompt_used, '$.model') = ?
+              and json_extract(prompt_used, '$.promptTokens') is not null
+            order by id desc limit ?
+        `).all(CALIBRATION_LOOKBACK, model, CALIBRATION_SAMPLES) as PromptSample[];
+        return charsPerTokenFrom(rows.map(r => ({ tokens: Number(r.tokens), limit: Number(r.limit), messages: Number(r.messages), chars: Number(r.chars) })));
+    } catch (error) {
+        Logger.warn('[Chat Pipeline] Could not read measured prompt sizes; using the default estimate', error);
+        return charsPerTokenFrom([]);
+    }
+}
+
 /**
  * Makes room for the search findings: drops the oldest messages of the conversation (never the
  * instructions, never the last few turns) until the prompt fits the context window again.
  */
 export function fitToWindow(messages: ChatMessage[], numCtx: number, numPredict: number): ChatMessage[] {
+    // The cautious default on purpose, not the measured figure: text from the web is denser than chat.
     const size = (list: ChatMessage[]) => list.reduce((sum, m) => sum + estimateTokens(m.content) + 4, 0);
     const limit = numCtx - numPredict - 64;
     const out = [...messages];
