@@ -42,6 +42,8 @@ export interface BuildContextInput {
     responseStyle?: 'short' | 'long';
     numCtx: number;
     numPredict: number;
+    /** Measured characters per token for this model (`charsPerTokenFrom`); the cautious default when left out. */
+    charsPerToken?: number;
     /** How to prompt when the history ends on the character's own message. Default 'continue'. */
     passStyle?: 'continue' | 'nudge';
     /** The character writes unprompted (a reminder): why, and how the message should read. */
@@ -76,12 +78,45 @@ export interface BuildContextResult {
     droppedMessages: DBMessage[];
 }
 
+/** Used until enough prompts have been measured: safe for dense text, about a third too high for English roleplay. */
+export const DEFAULT_CHARS_PER_TOKEN = 3.2;
+/** Tokens counted per message for the model's template, here and in `charsPerTokenFrom`. */
+export const MESSAGE_OVERHEAD_TOKENS = 8;
+const MAX_CHARS_PER_TOKEN = 4.6;
+const MEASURED_MARGIN = 0.93;
+const SAMPLES_NEEDED = 5;
+
 /**
- * Conservative token estimate. English prose is ~4 chars/token on Llama/Mistral
- * tokenizers; roleplay text with asterisks, ellipses and emoji runs denser.
+ * Token estimate from the length of a text. The prompt is cut to fit the context window on this
+ * number, so it must not come out low; `charsPerToken` is what `charsPerTokenFrom` measured, or
+ * the cautious default.
  */
-export function estimateTokens(text: string): number {
-    return Math.ceil((text || '').length / 3.2);
+export function estimateTokens(text: string, charsPerToken: number = DEFAULT_CHARS_PER_TOKEN): number {
+    return Math.ceil((text || '').length / charsPerToken);
+}
+
+/** One prompt Ollama has counted: its length, how many messages it had, and the tokens it came to. */
+export interface PromptSample { chars: number; messages: number; tokens: number; limit: number }
+
+/**
+ * Characters per token as recent prompts actually measured, for `estimateTokens`. It takes the
+ * densest of the samples and a margin below that. It stays at the default with too few samples,
+ * and whenever one of them filled the window (that prompt was cut by Ollama, so its count says
+ * nothing, and the estimate that let it happen was too low).
+ */
+export function charsPerTokenFrom(samples: PromptSample[]): number {
+    const usable = samples.filter(s => s.chars > 2000 && s.tokens > 0 && s.messages > 0 && s.limit > 0);
+    if (usable.length < SAMPLES_NEEDED) return DEFAULT_CHARS_PER_TOKEN;
+    if (usable.some(s => s.tokens >= s.limit - 8)) return DEFAULT_CHARS_PER_TOKEN;
+    // A count far below what any text comes to is not a count of the whole prompt.
+    if (usable.some(s => s.chars / s.tokens > 6)) return DEFAULT_CHARS_PER_TOKEN;
+    let lowest = Infinity;
+    for (const s of usable) {
+        const textTokens = s.tokens - MESSAGE_OVERHEAD_TOKENS * s.messages;
+        if (textTokens <= 0) return DEFAULT_CHARS_PER_TOKEN;
+        lowest = Math.min(lowest, s.chars / textTokens);
+    }
+    return Math.min(MAX_CHARS_PER_TOKEN, Math.max(DEFAULT_CHARS_PER_TOKEN, lowest * MEASURED_MARGIN));
 }
 
 /** SQLite CURRENT_TIMESTAMP is UTC without a zone marker; ISO strings pass through. */
@@ -346,10 +381,11 @@ export const contextManager = {
         };
 
         const formatted = history.map(m => ({ msg: m, out: formatMessage(m) }));
-        const overhead = 8; // per-message template tokens
-        const cost = (m: ChatMessage) => estimateTokens(m.content) + overhead;
+        const overhead = MESSAGE_OVERHEAD_TOKENS;
+        const perToken = input.charsPerToken || DEFAULT_CHARS_PER_TOKEN;
+        const cost = (m: ChatMessage) => estimateTokens(m.content, perToken) + overhead;
 
-        const fixedTokens = estimateTokens(systemContent) + estimateTokens(turnContent) + 2 * overhead + (passNudge ? cost(passNudge) : 0);
+        const fixedTokens = estimateTokens(systemContent, perToken) + estimateTokens(turnContent, perToken) + 2 * overhead + (passNudge ? cost(passNudge) : 0);
         const historyBudget = Math.max(600, input.numCtx - input.numPredict - fixedTokens - 96);
 
         let startIndex = 0;
