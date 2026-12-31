@@ -19,6 +19,7 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
   - **Diary** – the character writes a short entry about each conversation; recent entries are part of every prompt, whichever persona you chat as. Entries are written by an hourly check once a conversation of at least six messages has been quiet for three hours, so they do not appear right away.
   - **Fact recall** – **Hindsight**, a graph-based memory engine, supplies the few most relevant memories each turn.
   - **Verbatim recall** – full-text search quotes matching moments from old chats. Messages are never deleted; older ones are folded into a rolling summary.
+  - **Memory editor** – in the character settings, Memories tab. It shows memories in groups, one per stretch of conversation, each group whole. A group is deleted whole, after a confirmation that lists everything in it; a single memory can be removed with the ✕ beside it and put back with Undo (single removal needs Hindsight 1.3). A search shows the whole group of every hit, with the hits marked.
   - **Time awareness** – the character knows today's date and how long it has been since you last talked.
 - **Reminders and Notifications**: A character you allow can keep reminders for you ("squats every weekday at 7:30") and write to you when one is due. The message lands in your chat and arrives as a push notification on your phone or desktop, with a Done button.
 - **Streaming Replies**: Responses appear as they are generated.
