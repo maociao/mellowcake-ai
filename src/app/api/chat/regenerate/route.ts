@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { DEFAULT_REPLY_TOKENS } from '@/lib/reply-limits';
 import { reminderService } from '@/services/reminder-service';
 import { chatService } from '@/services/chat-service';
 import { characterService } from '@/services/character-service';
@@ -70,7 +71,7 @@ export async function POST(request: NextRequest) {
                 persona,
                 history,
                 lorebookNames: resolveLorebookNames(lorebooksOverride, session, character),
-                numPredict: llmOptions.num_predict || 200,
+                numPredict: llmOptions.num_predict || DEFAULT_REPLY_TOKENS,
                 model: selectedModel,
                 webSearch: body.webSearch,
                 logger,

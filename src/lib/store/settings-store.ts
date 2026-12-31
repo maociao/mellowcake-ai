@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { DEFAULT_REPLY_CHARS, DEFAULT_REPLY_TOKENS, raiseOldReplyLimits } from '@/lib/reply-limits';
 
 interface LLMSettings {
     temperature: number;
@@ -26,8 +27,8 @@ const DEFAULT_SETTINGS: LLMSettings = {
     top_p: 0.9,
     top_k: 40,
     min_p: 0.05,
-    num_predict: 200,
-    trimLength: 800, // Characters, roughly 200 tokens
+    num_predict: DEFAULT_REPLY_TOKENS,
+    trimLength: DEFAULT_REPLY_CHARS,
     defaultShortTemperature: 0.7,
     defaultLongTemperature: 1.12,
     callSilenceSeconds: 5,
@@ -43,6 +44,11 @@ export const useSettingsStore = create<SettingsState>()(
         }),
         {
             name: 'mellowcake-settings',
+            // Version 1 raised the reply limits; settings saved before it move up with them.
+            version: 1,
+            migrate: (stored, version) => (version < 1 && stored && typeof stored === 'object'
+                ? raiseOldReplyLimits(stored as Record<string, unknown>)
+                : stored) as SettingsState,
         }
     )
 );

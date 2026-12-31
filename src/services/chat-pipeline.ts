@@ -1,4 +1,5 @@
 import { chatService } from './chat-service';
+import { DEFAULT_REPLY_CHARS } from '@/lib/reply-limits';
 import { keptReminders } from './reminder-prompt';
 import { llmService, getContextLimit, warmModel, isModelLoaded, type ChatMessage, type GenerationStats } from './llm-service';
 import { characterService } from './character-service';
@@ -398,7 +399,7 @@ export function finalizeResponse(raw: string, speakerName: string, trimLength?: 
     let text = stripSearchTags(raw || '');
     const prefix = `${speakerName}:`;
     if (text.startsWith(prefix)) text = text.substring(prefix.length).trim();
-    text = trimResponse(text, trimLength || 800);
+    text = trimResponse(text, trimLength || DEFAULT_REPLY_CHARS);
     if (CONFIG.SANITIZE_QUOTES) text = sanitizeQuotes(text);
     return text;
 }

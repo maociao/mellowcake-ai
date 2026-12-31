@@ -196,7 +196,7 @@ export const contextManager = {
         const sys: string[] = [];
         const styleLine = responseStyle === 'short'
             ? `Respond with 2 or 3 sentences, like a text message. Use emojis to express emotion. Use ellipses (...) for pauses and commas for natural breaks in speech.`
-            : `Responses should be short and conversational. Italicize actions and descriptions with asterisks, and avoid quotation marks. Use markdown. Use ellipses (...) for pauses and commas for natural breaks in speech to convey emotion.`;
+            : `Responses are usually short and conversational. When the moment needs more (an explanation, several points, a scene that has to play out), take the room and finish the thought; never start a list you cannot finish. Italicize actions and descriptions with asterisks, and avoid quotation marks. Use markdown. Use ellipses (...) for pauses and commas for natural breaks in speech to convey emotion.`;
 
         if (mode === 'chat') {
             sys.push(responseStyle === 'short'
