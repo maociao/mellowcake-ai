@@ -7,5 +7,7 @@ export async function register() {
         startDiarySweep();
         const { reminderService } = await import('@/services/reminder-service');
         reminderService.start();
+        const { startPlacementWatch } = await import('@/services/model-placement');
+        startPlacementWatch();
     }
 }

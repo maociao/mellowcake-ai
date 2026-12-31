@@ -121,10 +121,26 @@ export function buildOptions(params: LLMParams) {
  * A reply that is not streamed has to arrive whole within the limit. A streamed one only has to
  * start within it; after that chatStream watches for silence between pieces.
  */
+// Requests Ollama is working on right now, by start time. On globalThis: route bundles each get
+// their own copy of this module, and the count has to be one for the whole server.
+const flights = ((globalThis as unknown as { __mellowcakeGenerations?: Map<symbol, number> }).__mellowcakeGenerations ??= new Map<symbol, number>());
+/** Nothing runs longer than this; an entry that old was never cleared (an abandoned stream). */
+const FLIGHT_MAX_MS = 15 * 60_000;
+const landings = new WeakMap<Response, () => void>();
+
+/** How many requests to Ollama are being answered at this moment (replies, summaries, digests, pictures). */
+export function generationsInFlight(now: number = Date.now()): number {
+    for (const [key, started] of flights) if (now - started > FLIGHT_MAX_MS) flights.delete(key);
+    return flights.size;
+}
+
 async function post(path: string, body: Record<string, unknown>) {
     const control = new AbortController();
     const timer = setTimeout(() => control.abort(), LIMITS.model);
     const streaming = body.stream === true;
+    const flight = Symbol(path);
+    flights.set(flight, Date.now());
+    let handedOver = false;
     try {
         const response = await fetch(`${CONFIG.OLLAMA_URL}${path}`, {
             method: 'POST',
@@ -136,7 +152,12 @@ async function post(path: string, body: Record<string, unknown>) {
             const detail = await response.text().catch(() => '');
             throw new Error(`Ollama ${path} failed (${response.status}): ${detail.slice(0, 300)}`);
         }
-        if (streaming) return response;
+        if (streaming) {
+            // The generation goes on until the stream ends; chatStream lands it.
+            landings.set(response, () => flights.delete(flight));
+            handedOver = true;
+            return response;
+        }
         // Read the body here, while the limit still applies.
         return new Response(await response.arrayBuffer(), { status: response.status, headers: { 'Content-Type': 'application/json' } });
     } catch (error) {
@@ -144,6 +165,7 @@ async function post(path: string, body: Record<string, unknown>) {
         throw error;
     } finally {
         clearTimeout(timer);
+        if (!handedOver) flights.delete(flight);
     }
 }
 
@@ -218,7 +240,11 @@ export const llmService = {
             stream: true,
             options: buildOptions(params),
         });
-        if (!response.body) throw new Error('Ollama returned no body');
+        const land = landings.get(response) ?? (() => { });
+        if (!response.body) {
+            land();
+            throw new Error('Ollama returned no body');
+        }
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -259,6 +285,7 @@ export const llmService = {
         } finally {
             // A consumer that stops early (a search tag was found) ends the generation here.
             if (!finished) void reader.cancel().catch(() => { });
+            land();
         }
         // Ollama ends every reply with a "done" line. Without it the model process died or the
         // connection dropped, and what arrived is a fragment, not a reply to save.

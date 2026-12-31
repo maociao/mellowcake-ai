@@ -3,6 +3,7 @@ import { keptReminders } from './reminder-prompt';
 import { llmService, getContextLimit, warmModel, isModelLoaded, type ChatMessage, type GenerationStats } from './llm-service';
 import { characterService } from './character-service';
 import { memoryService } from './memory-service';
+import { placementBusy, restoreChatModel } from '@/services/model-placement';
 import { lorebookService } from './lorebook-service';
 import { profileService } from './profile-service';
 import { rawSqlite } from '@/lib/db';
@@ -321,6 +322,9 @@ export async function streamReply(
     const fallback = built.passFallbackMessages;
     let raw = '';
 
+    // A reply from a model that has been pushed onto the CPU takes minutes. Loading it again first costs seconds.
+    if (model === CONFIG.OLLAMA_CHAT_MODEL) await restoreChatModel('a message is waiting', { messageWaiting: true });
+
     if (built.webSearch && !fallback) {
         let shown = 0;
         let query: string | null = null;
@@ -415,6 +419,12 @@ const maintenanceState: {
 
 /** True while someone is chatting or background work is using the models. */
 export function chatBusy(quietMs: number): boolean {
+    // While the chat model is being moved back to the graphics card, nothing else should load a model.
+    return chatActive(quietMs) || placementBusy();
+}
+
+/** A chat request arrived within `quietMs`, or background work for a chat is running. */
+export function chatActive(quietMs: number): boolean {
     const since = Date.now() - maintenanceState.lastActivity;
     // A negative gap means the clock was set back; that is not a conversation.
     return (since >= 0 && since < quietMs) || maintenanceState.running.size > 0;

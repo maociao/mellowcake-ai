@@ -137,6 +137,7 @@ OLLAMA_CHAT_MODEL="fluffy/l3-8b-stheno-v3.2"
 OLLAMA_NUM_CTX=12288                  # Context window requested from Ollama; capped at the model's own limit. Use 8192 for a 24B model on a 20GB card
 # OLLAMA_KEEP_ALIVE=30m               # How long Ollama keeps a model loaded
 # OLLAMA_USE_MMAP=false               # Leave off: memory-mapped model loads crawl when free RAM is short
+# OLLAMA_KEEP_ON_GPU=false            # Do not reload the chat model when it has been pushed off the graphics card
 # MAINTENANCE_IDLE_SECONDS=120        # Memory/profile/diary work waits until the chat is quiet this long (0 = right away)
 # PERIODIC_REFLECTION=false           # Also write a reflection into the lorebook every 13 turns
 
@@ -333,6 +334,7 @@ This will install and enable:
 On a single GPU the services compete for VRAM, so the app manages it:
 
 - **Chat model stays loaded.** Memory capture, the relationship profile and the diary use the utility model, which would evict a large chat model. They run only after `MAINTENANCE_IDLE_SECONDS` without a chat request, and the chat model is loaded again afterwards.
+- **Chat model stays on the graphics card.** Ollama decides where a model goes when it loads it and never moves it afterwards: loaded while something else holds the card (ComfyUI with a checkpoint, the utility model), it runs on the CPU at a fraction of the speed, even after the card is free again. The app checks once a minute, after ComfyUI releases its memory, and before each reply; a chat model with less than 90% of itself on the card is unloaded and loaded again (10 to 20 seconds). On a machine where the model is meant to run partly on the CPU it gives up after three tries; `OLLAMA_KEEP_ON_GPU=false` switches it off.
 - **ComfyUI lets go.** After each image or video the app asks ComfyUI to unload its models.
 - **Context is capped.** Prompts are budgeted to the smaller of `OLLAMA_NUM_CTX` and the model's own context length, so nothing is silently cut off.
 
