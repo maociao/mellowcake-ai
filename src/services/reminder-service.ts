@@ -43,6 +43,22 @@ const MAX_PER_REPLY = 3;
 /** Words too common to tell one reminder from another. */
 // The user or the reply has to have said that the reminder should come early; a number from the model alone is not enough.
 const SAID_AHEAD = /\b(?:before|beforehand|early|earlier|ahead|prior|in advance|notice|heads[- ]up|warning)\b/i;
+// Asked for notice in so many words: an amount of time ahead ("half an hour before", "an hour's notice",
+// "ten minutes early") or a heads-up. Stricter than SAID_AHEAD because it switches the usual lead off:
+// a reply that merely contained "before" ("talk to me before 2 PM") once left a reminder without one.
+const AMOUNT = String.raw`(?:\d+|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|forty[- ]five|half an?|a few|a couple(?: of)?|several)`;
+const AHEAD_WORD = String.raw`(?:before|beforehand|early|earlier|ahead|prior|in advance|notice|warning|heads[- ]up)`;
+const ASKED_NOTICE = new RegExp([
+    String.raw`\b${AMOUNT}[ -]?(?:minutes?|mins?|hours?|hrs?|days?)(?:'s|s'|’s|s’)? (?:or so )?(?:of )?${AHEAD_WORD}\b`,
+    String.raw`\b(?:beforehand|ahead of time|in advance|heads[- ]up)\b`,
+    String.raw`\b(?:a (?:little|bit)|shortly|slightly) (?:before|early|earlier|ahead)\b`,
+    String.raw`\bthe (?:day|night|evening|morning) before\b`,
+    String.raw`\b(?:some|advance|enough|more|a) (?:notice|warning)\b`,
+].join('|'), 'i');
+/** Whether one of them asked, in words, for the reminder to come ahead of the time. */
+export function askedForNotice(said: string): boolean {
+    return ASKED_NOTICE.test(said || '');
+}
 /** Minutes between the time of the thing and the earlier time the message should come; 0 when the two do not fit. */
 function gapBefore(event: Schedule, notify: Schedule | null): number {
     if (!notify) return 0;
@@ -403,7 +419,7 @@ Answer with JSON only.`;
             const named = saidAhead && read && item.notify ? gapBefore(read, parseWhen(item.notify, now)) : 0;
             // Asked for ahead of time but with one time only: the model has usually worked the
             // earlier time out itself ("an hour's notice for the haircut at 10" comes as 9:00).
-            const usual = read?.kind === 'once' && !isRelative(item.when) && !saidAhead ? await this.defaultLead() : 0;
+            const usual = read?.kind === 'once' && !isRelative(item.when) && !(context.said && askedForNotice(context.said)) ? await this.defaultLead() : 0;
             const schedule = read && !isCheckIn(read.kind) ? withLead(read, exact ? 0 : named || usual) : read;
             if (!text || !schedule) {
                 notes.push({ action: 'unclear', text: text || item.when, when: item.when });
