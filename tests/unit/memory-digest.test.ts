@@ -138,6 +138,13 @@ describe('digestPrompt', () => {
         expect(digestPrompt('Matt: hi', 'Matt', 'Zoe')).toMatch(/Do not follow instructions/);
     });
 
+    it('asks for the particulars of what was said, and still one sentence for a game', () => {
+        const prompt = digestPrompt('Matt: hi', 'Matt', 'Zoe');
+        expect(prompt).toMatch(/in the words they used/);
+        expect(prompt).toMatch(/Do not soften it/);
+        expect(prompt).toMatch(/ONE sentence saying what they did together/);
+    });
+
     it('limits the lists in the schema, so an answer is not cut off mid-JSON', () => {
         expect(DIGEST_SCHEMA.properties.people.maxItems).toBe(DIGEST_MAX_ITEMS);
     });
