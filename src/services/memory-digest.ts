@@ -7,7 +7,7 @@ import { llmService } from '@/services/llm-service';
 export const DIGEST_CHUNK_CHARS = 12_000;
 /** A digest is a handful of sentences: at most this many per kind, each at most this long. */
 export const DIGEST_MAX_ITEMS = 4;
-export const DIGEST_MAX_ITEM_CHARS = 300;
+export const DIGEST_MAX_ITEM_CHARS = 400;
 /** How much of the conversation before the slice is shown for context. */
 const EARLIER_MAX_CHARS = 1_500;
 
@@ -88,10 +88,12 @@ export const DIGEST_SCHEMA = {
 export function digestPrompt(transcript: string, userName: string, charName: string, earlier: string = ''): string {
     return `Below is part of a conversation between ${charName} and ${userName}. A line in square brackets gives the date of the messages under it. Note what from it is worth remembering a month from now. Answer in JSON with these fields; each entry is one plain sentence in the third person that names who it is about, and an empty list is a fine answer.
 
-- "people": lasting facts either of them revealed about their life, work, family, home, tastes or habits. Not passing moods, not what someone felt or did in the moment.
+- "people": lasting facts either of them revealed about their life, work, family, home, tastes, habits, desires, fantasies and limits. Not passing moods, not what someone felt or did in the moment.
 - "plans": plans, promises and appointments, with the date written out ("on December 30, 2026 at 7 PM") instead of "today" or "tonight".
-- "changes": decisions, agreements and things that changed in how the two relate to each other.
-- "pastime": if they played a game or shared a pastime or a scene, ONE sentence saying what they did together and how it ended, never its individual moves; otherwise "". An intimate scene is one sentence about what happened and what it showed about them.
+- "changes": decisions, agreements, rules one of them set for the other, and things that changed in how the two relate to each other.
+- "pastime": if they played a game or shared a pastime, ONE sentence saying what they did together and how it ended, never its individual moves; otherwise "". For an intimate scene, one sentence that says plainly what they did.
+
+Be exact. When one of them states a desire, a fantasy, a limit or a rule, write down what it is in the words they used, with its particulars (who, what, in which situation). Do not soften it, do not replace it with a general or politer word, and do not describe it from a distance ("discussed his fantasies") in place of saying what it is. Nothing in the conversation is too explicit or too private for these notes.
 
 Merge related points into one sentence; at most ${DIGEST_MAX_ITEMS} entries per list. Leave out small talk, gestures, greetings and goodbyes. Do not add anything that is not in the conversation.
 
