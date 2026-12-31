@@ -2,7 +2,9 @@ import { chatService } from './chat-service';
 import { keptReminders } from './reminder-prompt';
 import { llmService, getContextLimit, warmModel, isModelLoaded, type ChatMessage, type GenerationStats } from './llm-service';
 import { characterService } from './character-service';
+import { digestTranscript } from '@/services/memory-digest';
 import { memoryService } from './memory-service';
+import { placementBusy, restoreChatModel } from '@/services/model-placement';
 import { lorebookService } from './lorebook-service';
 import { profileService } from './profile-service';
 import { rawSqlite } from '@/lib/db';
@@ -321,6 +323,9 @@ export async function streamReply(
     const fallback = built.passFallbackMessages;
     let raw = '';
 
+    // A reply from a model that has been pushed onto the CPU takes minutes. Loading it again first costs seconds.
+    if (model === CONFIG.OLLAMA_CHAT_MODEL) await restoreChatModel('a message is waiting', { messageWaiting: true });
+
     if (built.webSearch && !fallback) {
         let shown = 0;
         let query: string | null = null;
@@ -415,6 +420,12 @@ const maintenanceState: {
 
 /** True while someone is chatting or background work is using the models. */
 export function chatBusy(quietMs: number): boolean {
+    // While the chat model is being moved back to the graphics card, nothing else should load a model.
+    return chatActive(quietMs) || placementBusy();
+}
+
+/** A chat request arrived within `quietMs`, or background work for a chat is running. */
+export function chatActive(quietMs: number): boolean {
     const since = Date.now() - maintenanceState.lastActivity;
     // A negative gap means the clock was set back; that is not a conversation.
     return (since >= 0 && since < quietMs) || maintenanceState.running.size > 0;
@@ -520,6 +531,58 @@ async function updateWindowAndSummary(sessionId: number, built: BuildContextResu
     return usedModel;
 }
 
+/** A slice that keeps failing is given up on once it is this long, so it cannot grow without bound. */
+const RETAIN_GIVE_UP_MESSAGES = 40;
+
+/** Messages after `mark`. The newest assistant message waits for the next cycle: it may still be swiped or regenerated. */
+function messagesSince(all: Message[], mark: number): Message[] {
+    const lastId = all[all.length - 1]?.id || 0;
+    return all.filter(m => m.id > mark && !(m.id === lastId && m.role === 'assistant'));
+}
+
+const sliceDue = (slice: Message[]) => slice.filter(m => m.role === 'user').length >= RETAIN_EVERY_USER_TURNS;
+
+/**
+ * Sends one slice of conversation to long-term memory: as notes on what is worth keeping when
+ * MEMORY_DIGEST is on, as the transcript otherwise. `before` is the conversation ahead of the
+ * slice. Returns false when it should be tried again.
+ */
+export async function retainSlice(character: MaintenanceArgs['character'], persona: MaintenanceArgs['persona'], sessionId: number, slice: Message[], userName: string, before: Message[] = []): Promise<boolean> {
+    let notes: string | undefined;
+    if (CONFIG.MEMORY_DIGEST) {
+        try {
+            notes = await digestTranscript(slice, userName, character.name, before.slice(-3));
+            Logger.info(`[Chat Pipeline] Memory notes for session ${sessionId}, messages ${slice[0].id}-${slice[slice.length - 1].id}: ${notes ? `${notes.length} characters` : 'nothing worth keeping'}`);
+            // Nothing worth keeping is a result, not a failure: the slice is done.
+            if (!notes) return true;
+        } catch (error) {
+            Logger.warn(`[Chat Pipeline] Could not write memory notes for session ${sessionId}:`, error);
+            // About to be given up on: better the conversation itself in memory than nothing of it.
+            if (slice.length <= RETAIN_GIVE_UP_MESSAGES) return false;
+            notes = undefined;
+        }
+    }
+    const ok = await memoryService.retainTranscript(character.id, sessionId, slice, userName, character.name, notes);
+    if (ok && persona?.characterId && persona.characterId !== character.id) {
+        await memoryService.retainTranscript(persona.characterId, sessionId, slice, userName, character.name, notes);
+    }
+    return ok;
+}
+
+/**
+ * Long-term memory for what has been said since the mark (`last_retained_message_id`). The mark
+ * moves when the slice was handled, and also when a long slice keeps failing.
+ */
+export async function retainNewMessages(character: MaintenanceArgs['character'], persona: MaintenanceArgs['persona'], sessionId: number, all: Message[], retainedUpTo: number, userName: string): Promise<void> {
+    const slice = messagesSince(all, retainedUpTo);
+    if (!sliceDue(slice)) return;
+    Logger.debug(`[Chat Pipeline] Retaining ${slice.length} messages for ${character.name}`);
+    const ok = await retainSlice(character, persona, sessionId, slice, userName, all.filter(m => m.id < slice[0].id));
+    if (ok || slice.length > RETAIN_GIVE_UP_MESSAGES) {
+        await chatService.updateSessionMarkers(sessionId, { lastRetainedMessageId: slice[slice.length - 1].id });
+    }
+}
+
 async function runDeferredMaintenance(entry: PendingMaintenance) {
     const { sessionId, character, persona } = entry.args;
     maintenanceState.running.add(sessionId);
@@ -530,8 +593,6 @@ async function runDeferredMaintenance(entry: PendingMaintenance) {
         const all = await chatService.getMessages(sessionId);
 
         // --- Long-term memory + relationship profile ---
-        // The newest assistant message is left for the next cycle: it may still be swiped or regenerated.
-        const lastId = all[all.length - 1]?.id || 0;
         let retainedUpTo = session.lastRetainedMessageId;
         if (retainedUpTo == null) {
             // First run for this session: start counting from this turn. Anything older was
@@ -540,27 +601,13 @@ async function runDeferredMaintenance(entry: PendingMaintenance) {
             await chatService.updateSessionMarkers(sessionId, { lastRetainedMessageId: retainedUpTo });
         }
         // Long-term memory and the relationship notes each keep their own mark, so one of them
-        // failing neither repeats nor skips the other's work. A slice that keeps failing is
-        // given up on once it is long, so it cannot grow without bound.
-        const since = (mark: number) => all.filter(m => m.id > mark && !(m.id === lastId && m.role === 'assistant'));
-        const due = (slice: typeof all) => slice.filter(m => m.role === 'user').length >= RETAIN_EVERY_USER_TURNS;
+        // failing neither repeats nor skips the other's work.
+        await retainNewMessages(character, persona, sessionId, all, retainedUpTo, userName);
 
-        const slice = since(retainedUpTo);
-        if (due(slice)) {
-            Logger.debug(`[Chat Pipeline] Retaining ${slice.length} messages for ${character.name}`);
-            const ok = await memoryService.retainTranscript(character.id, sessionId, slice, userName, character.name);
-            if (ok && persona?.characterId && persona.characterId !== character.id) {
-                await memoryService.retainTranscript(persona.characterId, sessionId, slice, userName, character.name);
-            }
-            if (ok || slice.length > 40) {
-                await chatService.updateSessionMarkers(sessionId, { lastRetainedMessageId: slice[slice.length - 1].id });
-            }
-        }
-
-        const notesSlice = since(session.lastProfiledMessageId ?? retainedUpTo);
-        if (due(notesSlice)) {
+        const notesSlice = messagesSince(all, session.lastProfiledMessageId ?? retainedUpTo);
+        if (sliceDue(notesSlice)) {
             const ok = await profileService.updateFromTranscript(character.id, persona?.id, character.name, userName, notesSlice);
-            if (ok || notesSlice.length > 40) {
+            if (ok || notesSlice.length > RETAIN_GIVE_UP_MESSAGES) {
                 await chatService.updateSessionMarkers(sessionId, { lastProfiledMessageId: notesSlice[notesSlice.length - 1].id });
             }
         }

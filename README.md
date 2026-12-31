@@ -17,7 +17,7 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 - **Persistent Memory**: A layered memory system so characters stay consistent over months:
   - **Relationship profile** – always-in-context notes about you and the relationship, updated automatically and editable in the character's Memories tab.
   - **Diary** – the character writes a short entry about each conversation; recent entries are part of every prompt, whichever persona you chat as. Entries are written by an hourly check once a conversation of at least six messages has been quiet for three hours, so they do not appear right away.
-  - **Fact recall** – **Hindsight**, a graph-based memory engine, supplies the few most relevant memories each turn.
+  - **Fact recall** – **Hindsight**, a graph-based memory engine, supplies the few most relevant memories each turn. What goes into it is decided by the chat model: once a stretch of conversation has been quiet for two minutes it notes what is worth remembering a month from now (lasting facts about either of you, plans with their dates, decisions and changes between you, and one sentence for a game or scene), and only those notes are stored. A stretch with nothing worth keeping stores nothing. Memories can be read and deleted, one stretch of conversation at a time, in the memory editor.
   - **Verbatim recall** – full-text search quotes matching moments from old chats. Messages are never deleted; older ones are folded into a rolling summary.
   - **Memory editor** – in the character settings, Memories tab. It shows memories in groups, one per stretch of conversation, each group whole. A group is deleted whole, after a confirmation that lists everything in it; a single memory can be removed with the ✕ beside it and put back with Undo (single removal needs Hindsight 1.3). A search shows the whole group of every hit, with the hits marked.
   - **Time awareness** – the character knows today's date and how long it has been since you last talked.
@@ -138,7 +138,9 @@ OLLAMA_CHAT_MODEL="fluffy/l3-8b-stheno-v3.2"
 OLLAMA_NUM_CTX=12288                  # Context window requested from Ollama; capped at the model's own limit. Use 8192 for a 24B model on a 20GB card
 # OLLAMA_KEEP_ALIVE=30m               # How long Ollama keeps a model loaded
 # OLLAMA_USE_MMAP=false               # Leave off: memory-mapped model loads crawl when free RAM is short
+# OLLAMA_KEEP_ON_GPU=false            # Do not reload the chat model when it has been pushed off the graphics card
 # MAINTENANCE_IDLE_SECONDS=120        # Memory/profile/diary work waits until the chat is quiet this long (0 = right away)
+# MEMORY_DIGEST=false                # Store the raw conversation in long-term memory instead of the chat model's notes on it
 # PERIODIC_REFLECTION=false           # Also write a reflection into the lorebook every 13 turns
 
 # Hindsight Configuration
@@ -334,6 +336,7 @@ This will install and enable:
 On a single GPU the services compete for VRAM, so the app manages it:
 
 - **Chat model stays loaded.** Memory capture, the relationship profile and the diary use the utility model, which would evict a large chat model. They run only after `MAINTENANCE_IDLE_SECONDS` without a chat request, and the chat model is loaded again afterwards.
+- **Chat model stays on the graphics card.** Ollama decides where a model goes when it loads it and never moves it afterwards: loaded while something else holds the card (ComfyUI with a checkpoint, the utility model), it runs on the CPU at a fraction of the speed, even after the card is free again. The app checks once a minute, after ComfyUI releases its memory, and before each reply; a chat model with less than 90% of itself on the card is unloaded and loaded again (10 to 20 seconds). On a machine where the model is meant to run partly on the CPU it gives up after three tries; `OLLAMA_KEEP_ON_GPU=false` switches it off.
 - **ComfyUI lets go.** After each image or video the app asks ComfyUI to unload its models.
 - **Context is capped.** Prompts are budgeted to the smaller of `OLLAMA_NUM_CTX` and the model's own context length, so nothing is silently cut off.
 
@@ -366,7 +369,7 @@ Before copying, it runs `scripts/cleanup_orphans.js`, which deletes files that n
 ## Utility Tasks
 
 ### Memory Management ([manage-memories.ts](./scripts/manage-memories.ts))
-Inspect, manage, and reprocess Hindsight memories using the CLI.
+Inspect, manage, and reprocess Hindsight memories using the CLI. Note that `reprocess` stores the raw conversation, not the chat model's notes on it, so it brings back the detailed, line-by-line kind of memories.
 
 - **List Chat Sessions**: `npx tsx scripts/manage-memories.ts list-sessions <character_id>`
 - **Reprocess Memories**: `npx tsx scripts/manage-memories.ts reprocess <character_id> <session_id>`

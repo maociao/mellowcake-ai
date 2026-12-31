@@ -24,6 +24,9 @@ export const CONFIG = {
     // Off by default: a memory-mapped load needs the whole model file to fit in free RAM and
     // becomes many times slower when it does not, enough to hit Ollama's load timeout.
     OLLAMA_USE_MMAP: process.env.OLLAMA_USE_MMAP === 'true',
+    // When the chat model has been pushed off the graphics card, unload it and load it again once
+    // the chat is quiet. 'false' for a machine where the model is meant to run partly on the CPU.
+    OLLAMA_KEEP_ON_GPU: process.env.OLLAMA_KEEP_ON_GPU !== 'false',
     TTS_URL: process.env.TTS_URL || 'http://localhost:8000',
     // Speech to text for call mode; served by the TTS service unless pointed elsewhere.
     STT_URL: process.env.STT_URL || process.env.TTS_URL || 'http://localhost:8000',
@@ -79,5 +82,8 @@ export const CONFIG = {
     MEMORY_RECALL_BUDGET: (process.env.MEMORY_RECALL_BUDGET || 'low') as 'low' | 'mid' | 'high',
     RELATIONSHIP_PROFILE: process.env.RELATIONSHIP_PROFILE !== 'false',
     DIARY: process.env.DIARY !== 'false',
+    // Long-term memory is fed notes on each stretch of conversation, written by the chat model,
+    // instead of the raw transcript. 'false' sends the transcript as before.
+    MEMORY_DIGEST: process.env.MEMORY_DIGEST !== 'false',
     PAST_EXCERPTS: process.env.PAST_EXCERPTS !== 'false',
 };
