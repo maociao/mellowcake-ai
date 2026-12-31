@@ -17,7 +17,7 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 - **Persistent Memory**: A layered memory system so characters stay consistent over months:
   - **Relationship profile** – always-in-context notes about you and the relationship, updated automatically and editable in the character's Memories tab.
   - **Diary** – the character writes a short entry about each conversation; recent entries are part of every prompt, whichever persona you chat as. Entries are written by an hourly check once a conversation of at least six messages has been quiet for three hours, so they do not appear right away.
-  - **Fact recall** – **Hindsight**, a graph-based memory engine, supplies the few most relevant memories each turn.
+  - **Fact recall** – **Hindsight**, a graph-based memory engine, supplies the few most relevant memories each turn. What goes into it is decided by the chat model: once a stretch of conversation has been quiet for two minutes it notes what is worth remembering a month from now (lasting facts about either of you, plans with their dates, decisions and changes between you, and one sentence for a game or scene), and only those notes are stored. A stretch with nothing worth keeping stores nothing. Memories can be read and deleted, one stretch of conversation at a time, in the memory editor.
   - **Verbatim recall** – full-text search quotes matching moments from old chats. Messages are never deleted; older ones are folded into a rolling summary.
   - **Time awareness** – the character knows today's date and how long it has been since you last talked.
 - **Reminders and Notifications**: A character you allow can keep reminders for you ("squats every weekday at 7:30") and write to you when one is due. The message lands in your chat and arrives as a push notification on your phone or desktop, with a Done button.
@@ -139,6 +139,7 @@ OLLAMA_NUM_CTX=12288                  # Context window requested from Ollama; ca
 # OLLAMA_USE_MMAP=false               # Leave off: memory-mapped model loads crawl when free RAM is short
 # OLLAMA_KEEP_ON_GPU=false            # Do not reload the chat model when it has been pushed off the graphics card
 # MAINTENANCE_IDLE_SECONDS=120        # Memory/profile/diary work waits until the chat is quiet this long (0 = right away)
+# MEMORY_DIGEST=false                # Store the raw conversation in long-term memory instead of the chat model's notes on it
 # PERIODIC_REFLECTION=false           # Also write a reflection into the lorebook every 13 turns
 
 # Hindsight Configuration
@@ -367,7 +368,7 @@ Before copying, it runs `scripts/cleanup_orphans.js`, which deletes files that n
 ## Utility Tasks
 
 ### Memory Management ([manage-memories.ts](./scripts/manage-memories.ts))
-Inspect, manage, and reprocess Hindsight memories using the CLI.
+Inspect, manage, and reprocess Hindsight memories using the CLI. Note that `reprocess` stores the raw conversation, not the chat model's notes on it, so it brings back the detailed, line-by-line kind of memories.
 
 - **List Chat Sessions**: `npx tsx scripts/manage-memories.ts list-sessions <character_id>`
 - **Reprocess Memories**: `npx tsx scripts/manage-memories.ts reprocess <character_id> <session_id>`

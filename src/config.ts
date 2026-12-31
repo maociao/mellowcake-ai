@@ -82,5 +82,8 @@ export const CONFIG = {
     MEMORY_RECALL_BUDGET: (process.env.MEMORY_RECALL_BUDGET || 'low') as 'low' | 'mid' | 'high',
     RELATIONSHIP_PROFILE: process.env.RELATIONSHIP_PROFILE !== 'false',
     DIARY: process.env.DIARY !== 'false',
+    // Long-term memory is fed notes on each stretch of conversation, written by the chat model,
+    // instead of the raw transcript. 'false' sends the transcript as before.
+    MEMORY_DIGEST: process.env.MEMORY_DIGEST !== 'false',
     PAST_EXCERPTS: process.env.PAST_EXCERPTS !== 'false',
 };
