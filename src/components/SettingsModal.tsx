@@ -209,7 +209,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                         <div className="flex justify-between mb-1">
                             <div className="flex items-center gap-2">
                                 <label className="text-sm font-medium text-gray-300">Num Predict (Max Tokens)</label>
-                                <HelpTooltip text="The maximum number of tokens the model can generate in a single response." />
+                                <HelpTooltip text="The most the model may write in one reply, in tokens (about four characters each). A ceiling against a reply that runs away, not a length it aims for; a reply that reaches it is cut off." />
                             </div>
                             <span className="text-sm text-blue-400">{settings.num_predict}</span>
                         </div>
@@ -229,20 +229,20 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                         <div className="flex justify-between mb-1">
                             <div className="flex items-center gap-2">
                                 <label className="text-sm font-medium text-gray-300">Trim Length (Chars)</label>
-                                <HelpTooltip text="Soft limit. Attempts to end the generation at a sentence boundary near this length to prevent cut-offs." />
+                                <HelpTooltip text="A reply longer than this many characters is cut back to its last complete sentence. Keep it at about four times Max Tokens so it does not cut a reply the token limit allowed." />
                             </div>
                             <span className="text-sm text-blue-400">{settings.trimLength}</span>
                         </div>
                         <input
                             type="range"
                             min="50"
-                            max="2000"
+                            max="6000"
                             step="50"
                             value={settings.trimLength}
                             onChange={(e) => settings.updateSettings({ trimLength: parseInt(e.target.value) })}
                             className="w-full"
                         />
-                        <p className="text-xs text-gray-500 mt-1">Trims response to incomplete sentences beyond this length.</p>
+                        <p className="text-xs text-gray-500 mt-1">A reply longer than this is cut back to its last complete sentence.</p>
                     </div>
 
                     {/* Web search */}
