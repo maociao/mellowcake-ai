@@ -5,11 +5,12 @@ After=network.target
 [Service]
 Type=simple
 User=%USER%
-WorkingDirectory=%PROJECT_ROOT%/hindsight_service/hindsight-api
-EnvironmentFile=-%PROJECT_ROOT%/.env.local
-Environment=PORT=8888
+WorkingDirectory=%PROJECT_ROOT%/hindsight_service
+# Settings live in hindsight.env; hindsight.local.env (optional) overrides them.
+EnvironmentFile=%PROJECT_ROOT%/hindsight_service/hindsight.env
+EnvironmentFile=-%PROJECT_ROOT%/hindsight_service/hindsight.local.env
 
-ExecStart=%PROJECT_ROOT%/hindsight_service/hindsight-api/venv/bin/python -m hindsight_api.main --port 8888 --host 127.0.0.1
+ExecStart=%PROJECT_ROOT%/hindsight_service/.venv/bin/hindsight-api --host 127.0.0.1 --port 8888
 Restart=always
 RestartSec=3
 

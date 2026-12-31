@@ -27,7 +27,7 @@ Mellowcake AI is a sophisticated AI character chat application built as a Progre
   - `src/lib/db/schema.ts`: **Source of Truth for Database Schema.**
   - `src/lib/logger.ts`: **Source of Truth for Logging.**
 - `src/services`: Client-side service layers for API interaction.
-- `hindsight_service/`: Hindsight memory engine (FastAPI).
+- `hindsight_service/`: the Hindsight memory engine as a **pinned package**, not its code: `pyproject.toml` (the version), `uv.lock` (everything it installs, Linux, CPU PyTorch), `hindsight.env` (its settings, read by the systemd unit and `start_hindsight.sh`). Installed with `uv sync --frozen` into `hindsight_service/.venv`. Dependabot reads the lockfile, so its alerts are about what runs: keep the lockfile and the installed environment the same (after a merged update: `uv sync --frozen`, restart `hindsight`). A source copy of 0.2.1 used to be kept here while 1.3 ran from elsewhere; its lockfiles produced hundreds of alerts for code that did not run.
 - `drizzle/`: Database migration files.
 - `scripts/`: Utilities (`migrate-memories.ts`, `manage-memories.ts`, `sync-banks.ts`, `backup.sh`, `cleanup_orphans.js`, `setup-searxng.sh`).
 - `tts_service/`: Python-based F5-TTS server.

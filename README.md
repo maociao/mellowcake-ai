@@ -59,7 +59,7 @@ Experience the best in character chat (comparable to CharacterAI and others) wit
 Before setting up, ensure you have the following installed:
 
 - **Node.js**: Version 20 or higher
-- **Python**: Version 3.11 or higher (for Hindsight)
+- **Python**: Version 3.12 and [uv](https://docs.astral.sh/uv/) (for Hindsight)
 - **Ollama**: For running LLMs (local or remote). Use a current release: old versions (0.3.x) cannot load recent GGUF models.
 - **ComfyUI**: For image/video generation (running locally on port 8188 by default)
 
@@ -104,24 +104,16 @@ npm install
 
 ### 3. Hindsight Memory Service Setup
 
-The memory system runs as a separate Python service. The repository vendors Hindsight 0.2.1:
+The memory system runs as a separate Python service, [Hindsight](https://github.com/vectorize-io/hindsight). The repository does not contain its code. `hindsight_service/pyproject.toml` names the version (1.3.2) and `hindsight_service/uv.lock` pins every package it brings with it, so the install is the same everywhere:
 
 ```bash
 cd hindsight_service
-python3 -m venv venv
-source venv/bin/activate
-pip install -r hindsight-api/requirements.txt
+uv sync --frozen        # creates hindsight_service/.venv
 ```
 
-**Hindsight 1.3 (recommended).** A newer Hindsight can be installed next to the vendored one and swapped in without touching the unit file or the old database:
+Its settings are in `hindsight_service/hindsight.env`: its own database, `llama3.1:8b` for fact extraction, an instruction to keep lasting facts rather than play-by-play narration, and observation consolidation switched off (its prompts overflow Ollama's default context with small local models). To change one, put the line in `hindsight_service/hindsight.local.env`, which is not tracked.
 
-```bash
-mkdir -p ~/hindsight-1.3 && cd ~/hindsight-1.3
-python3 -m venv venv && venv/bin/pip install "hindsight-api==1.3.*"
-sudo HINDSIGHT_HOME=~/hindsight-1.3 scripts/switch-hindsight.sh upgrade   # rollback: ... rollback
-```
-
-The script adds a systemd drop-in that runs 1.3 on port 8888 with its own database, uses `llama3.1:8b` for extraction, tells it to keep lasting facts rather than play-by-play narration, and turns off observation consolidation (its prompts overflow Ollama's default context with small local models). Memories do not carry over between the two versions.
+**Updating Hindsight.** Dependabot watches both files: it proposes a pull request when Hindsight has a new release and when one of its packages has a security fix. After merging one, run `uv sync --frozen` again and restart the service (`sudo systemctl restart hindsight`). To change the version by hand, edit it in `pyproject.toml` and run `uv lock`. The files are locked for Linux and the CPU build of PyTorch.
 
 ### 4. Environment Configuration
 
@@ -146,10 +138,7 @@ OLLAMA_NUM_CTX=12288                  # Context window requested from Ollama; ca
 # PERIODIC_REFLECTION=false           # Also write a reflection into the lorebook every 13 turns
 
 # Hindsight Configuration
-HINDSIGHT_API_URL=http://localhost:8888
-HINDSIGHT_API_LLM_PROVIDER=ollama
-HINDSIGHT_API_LLM_MODEL="fluffy/l3-8b-stheno-v3.2"
-HINDSIGHT_API_LLM_BASE_URL=http://localhost:11434/v1
+HINDSIGHT_API_URL=http://localhost:8888   # the service's own settings are in hindsight_service/hindsight.env
 
 # ComfyUI Configuration
 COMFYUI_ROOT="../ComfyUI" # Absolute path or relative to project root
@@ -356,12 +345,11 @@ Before copying, it runs `scripts/cleanup_orphans.js`, which deletes files that n
   - `lib/` - Shared utilities, database, and auth logic.
   - `services/` - Server-side services: LLM, chat pipeline, memory, profile, diary, lorebooks.
 - `tts_service/` - Python-based F5-TTS API server.
-- `hindsight_service/` - Python-based Hindsight API server (vendored 0.2.1).
+- `hindsight_service/` - The pinned version of the Hindsight memory service (`pyproject.toml`, `uv.lock`), its settings and its start script. Not its code.
 - `comfy_workflows/` - ComfyUI workflows for avatars, chat images and video, read on every request.
 - `drizzle/` - Database migration files.
 - `scripts/` - Utility scripts for setup and deployment.
   - `manage-memories.ts`: CLI for listing, deleting and reprocessing Hindsight memories.
-  - `switch-hindsight.sh`: Switch the `hindsight` service to Hindsight 1.3 and back.
   - `backup.sh`: Backup of databases and media.
   - `cleanup_orphans.js`: Removes media files nothing refers to; run by `backup.sh`.
   - `setup-searxng.sh`: Installs the local SearXNG search service in Docker (`remove` takes it away).
