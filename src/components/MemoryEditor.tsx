@@ -1,11 +1,37 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Logger } from '@/lib/logger';
 
+interface GroupMemory {
+    id: string;
+    content: string;
+    date: string | null;
+    matched: boolean;
+}
+
+interface Group {
+    id: string;
+    date: string | null;
+    memories: GroupMemory[];
+    complete: boolean;
+}
+
+/** How many memories a folded group shows. */
+const PREVIEW = 3;
+
 export function MemoryEditor({ characterId }: { characterId: number }) {
-    const [memories, setMemories] = useState<any[]>([]);
-    const [viewingGroup, setViewingGroup] = useState<any | null>(null);
+    const [groups, setGroups] = useState<Group[]>([]);
+    /** Groups shown in full. */
+    const [open, setOpen] = useState<Set<string>>(new Set());
+    /** The group whose deletion is being confirmed; it is shown in full while it is. */
+    const [confirming, setConfirming] = useState<string | null>(null);
+    /** Memories removed one by one since the editor was opened, newest first, so each can be put back. */
+    const [removed, setRemoved] = useState<{ id: string; content: string; groupId: string }[]>([]);
+    /** Counts the requests for the list, so an answer that arrives late does not replace a newer one. */
+    const latest = useRef(0);
+    const [working, setWorking] = useState(false);
+    const [problem, setProblem] = useState('');
     const [loading, setLoading] = useState(true);
     const [isCreating, setIsCreating] = useState(false);
     const [importing, setImporting] = useState(false);
@@ -16,50 +42,55 @@ export function MemoryEditor({ characterId }: { characterId: number }) {
     const [total, setTotal] = useState(0);
     const [searchQuery, setSearchQuery] = useState('');
     const [debouncedQuery, setDebouncedQuery] = useState('');
-    const limit = 10;
+    // Counted in stretches of conversation, each shown whole, however many memories it holds.
+    const limit = 8;
 
     // Debounce Search
     useEffect(() => {
         const handler = setTimeout(() => {
+            // Together, so a new search from a later page asks once, not twice.
+            setPage(0);
             setDebouncedQuery(searchQuery);
         }, 500);
         return () => clearTimeout(handler);
     }, [searchQuery]);
 
-    // Reset page on search change
-    useEffect(() => {
-        setPage(0);
-    }, [debouncedQuery]);
 
     useEffect(() => {
         fetchMemories();
     }, [characterId, page, debouncedQuery]);
 
     const fetchMemories = async () => {
+        const mine = ++latest.current;
         setLoading(true);
         try {
             const queryParams = new URLSearchParams({
                 characterId: characterId.toString(),
+                view: 'groups',
                 limit: limit.toString(),
                 offset: (page * limit).toString(),
                 search: debouncedQuery
             });
             const res = await fetch(`/api/memories?${queryParams}`);
-            if (res.ok) {
-                const data = await res.json();
-                // Handle both new format { memories, total } and legacy array just in case
-                if (Array.isArray(data)) {
-                    setMemories(data);
-                    setTotal(data.length);
-                } else {
-                    setMemories(data.memories || []);
-                    setTotal(data.total || 0);
-                }
+            if (mine !== latest.current) return;
+            if (!res.ok) {
+                setProblem('Could not load the memories. The memory service did not answer.');
+                return;
             }
+            const data = await res.json();
+            if (mine !== latest.current) return;
+            const found: Group[] = Array.isArray(data.groups) ? data.groups : [];
+            const count = Number(data.total) || 0;
+            setGroups(found);
+            setTotal(count);
+            setConfirming(null);
+            // The page no longer exists (its last group was deleted): go to the last one that does.
+            if (!debouncedQuery && count > 0 && page * limit >= count) setPage(Math.max(0, Math.ceil(count / limit) - 1));
         } catch (e) {
             Logger.error('Fetch memories error:', e);
+            if (mine === latest.current) setProblem('Could not load the memories.');
         } finally {
-            setLoading(false);
+            if (mine === latest.current) setLoading(false);
         }
     };
 
@@ -88,15 +119,87 @@ export function MemoryEditor({ characterId }: { characterId: number }) {
         }
     };
 
-    const deleteMemory = async (id: string | number) => {
-        if (!confirm('Delete this grouped memory document?')) return;
+    /** Deletes a whole group. Only reachable from the confirmation, which lists every memory in it. */
+    const deleteGroup = async (group: Group) => {
+        setWorking(true);
+        setProblem('');
         try {
-            const res = await fetch(`/api/memories/${id}?characterId=${characterId}&mode=document`, { method: 'DELETE' });
-            if (res.ok) fetchMemories();
+            const res = await fetch(`/api/memories/${encodeURIComponent(group.id)}?characterId=${characterId}&mode=document`, {
+                method: 'DELETE',
+                headers: { 'Content-Type': 'application/json' },
+                // What was on screen; the server deletes nothing if the group holds anything else by now.
+                body: JSON.stringify({ ids: group.memories.map(memory => memory.id) }),
+            });
+            if (res.ok) {
+                // Memories removed from this group one by one went with it; they cannot be put back.
+                setRemoved(current => current.filter(item => item.groupId !== group.id));
+                await fetchMemories();
+            } else if (res.status === 409) {
+                setProblem('This group changed since it was listed, so nothing was deleted. It has been loaded again: check it and delete once more.');
+                await fetchMemories();
+            } else {
+                setProblem('Could not delete these memories.');
+            }
         } catch (e) {
             Logger.error('Delete memory error:', e);
+            setProblem('Could not delete these memories.');
+        } finally {
+            setWorking(false);
+            setConfirming(null);
         }
     };
+
+    /** Takes one memory out of use and leaves the rest of its group alone. Can be undone. */
+    const removeMemory = async (memory: GroupMemory, groupId: string) => {
+        setWorking(true);
+        setProblem('');
+        try {
+            const res = await fetch(`/api/memories/${encodeURIComponent(memory.id)}?characterId=${characterId}&mode=fact`, { method: 'DELETE' });
+            if (res.ok) {
+                setRemoved(current => [{ id: memory.id, content: memory.content, groupId }, ...current.filter(item => item.id !== memory.id)]);
+                setGroups(current => current
+                    .map(group => ({ ...group, memories: group.memories.filter(m => m.id !== memory.id) }))
+                    .filter(group => group.memories.length > 0));
+            } else {
+                setProblem('Could not remove that memory. Removing single memories needs Hindsight 1.3.');
+            }
+        } catch (e) {
+            Logger.error('Remove memory error:', e);
+            setProblem('Could not remove that memory.');
+        } finally {
+            setWorking(false);
+        }
+    };
+
+    const undoRemove = async (id: string) => {
+        setWorking(true);
+        setProblem('');
+        try {
+            const res = await fetch(`/api/memories/${encodeURIComponent(id)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ restore: true, characterId }),
+            });
+            if (res.ok) {
+                setRemoved(current => current.filter(item => item.id !== id));
+                await fetchMemories();
+            } else {
+                setProblem('Could not put that memory back.');
+            }
+        } catch (e) {
+            Logger.error('Restore memory error:', e);
+            setProblem('Could not put that memory back.');
+        } finally {
+            setWorking(false);
+        }
+    };
+
+    const toggle = (id: string) => setOpen(current => {
+        const next = new Set(current);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+    });
 
     const exportMemories = () => {
         window.location.href = `/api/memories/export?characterId=${characterId}`;
@@ -160,23 +263,6 @@ export function MemoryEditor({ characterId }: { characterId: number }) {
             Logger.error('Clear bank error:', e);
         }
     };
-
-    // Grouping Logic: Group by documentId. If missing, treat as single item.
-    const groupedMemories = useMemo(() => {
-        const groups: { [key: string]: any[] } = {};
-        memories.forEach(mem => {
-            const key = mem.documentId || mem.id;
-            if (!groups[key]) groups[key] = [];
-            groups[key].push(mem);
-        });
-        return Object.values(groups).map(items => ({
-            id: items[0].documentId || items[0].id,
-            items,
-            isDocument: !!items[0].documentId,
-            primaryContent: items[0].content, // Show first item's content
-            timestamp: items[0].createdAt
-        }));
-    }, [memories]);
 
     return (
         <div className="space-y-4">
@@ -251,7 +337,7 @@ export function MemoryEditor({ characterId }: { characterId: number }) {
             {/* Search Bar */}
             <div className="bg-gray-700 p-2 rounded flex gap-2">
                 <input
-                    placeholder="Search / Filter memories..."
+                    placeholder="Search memories (shows the whole group each hit belongs to)..."
                     className="w-full bg-gray-800 rounded p-2 text-white text-sm"
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
@@ -266,54 +352,100 @@ export function MemoryEditor({ characterId }: { characterId: number }) {
                 )}
             </div>
 
-            <div className="space-y-2 max-h-60 overflow-y-auto">
-                {loading ? <p className="text-gray-400">Loading...</p> : groupedMemories.map((group: any) => (
-                    <div key={group.id} className="bg-gray-700 p-3 rounded flex justify-between items-start group">
-                        <div className="flex-1">
-                            <div className="text-sm text-white mb-1">
-                                {group.items.length > 1 && (
-                                    <span className="bg-blue-900 text-blue-200 text-xs px-1.5 py-0.5 rounded mr-2">
-                                        {group.items.length} chunks
-                                    </span>
-                                )}
-                                {group.primaryContent}
-                            </div>
+            {problem && <p role="alert" className="text-sm text-red-300 bg-red-900/30 border border-red-700/40 rounded px-3 py-2">{problem}</p>}
+            {removed.length > 0 && (
+                <div role="status" className="text-sm text-gray-200 bg-gray-700 rounded px-3 py-2 space-y-1">
+                    <div className="flex items-center gap-3 text-xs text-gray-400">
+                        <span className="flex-1">Removed just now ({removed.length}). These can be put back until you leave this page.</span>
+                        <button onClick={() => setRemoved([])} className="hover:text-white" aria-label="Dismiss the list of removed memories">✕</button>
+                    </div>
+                    {removed.map(item => (
+                        <div key={item.id} className="flex items-start gap-3">
+                            <span className="flex-1 min-w-0 text-gray-300">{item.content.length > 90 ? `${item.content.slice(0, 90)}…` : item.content}</span>
+                            <button onClick={() => undoRemove(item.id)} disabled={working} className="text-blue-300 hover:text-blue-200 underline disabled:opacity-50">Undo</button>
+                        </div>
+                    ))}
+                </div>
+            )}
 
-                            <div className="text-[10px] text-gray-500 flex gap-2 items-center">
-                                <span>{new Date(group.timestamp).toLocaleString()}</span>
-                                {group.items.length > 1 && (
+            <p className="text-xs text-gray-400">
+                Memories are kept in groups: everything remembered from one stretch of conversation. A group can only be deleted whole; a single memory can be removed with the ✕ beside it.
+            </p>
+
+            <div className="space-y-2 max-h-[28rem] overflow-y-auto">
+                {loading ? <p className="text-gray-400">Loading...</p> : groups.map(group => {
+                    const count = group.memories.length;
+                    const asking = confirming === group.id;
+                    const full = asking || open.has(group.id) || count <= PREVIEW;
+                    // Folded, a group shows what the search found, or else its first few memories.
+                    const hits = group.memories.filter(m => m.matched);
+                    const shown = full ? group.memories : (hits.length > 0 ? hits : group.memories).slice(0, PREVIEW);
+                    return (
+                        <div key={group.id} className={`bg-gray-700 p-3 rounded border ${asking ? 'border-red-500' : 'border-transparent'}`}>
+                            <div className="flex items-center gap-2 text-xs text-gray-400 mb-2">
+                                <span className="bg-blue-900 text-blue-200 px-1.5 py-0.5 rounded">{count} {count === 1 ? 'memory' : 'memories'}</span>
+                                {group.date && <span>{new Date(group.date).toLocaleString()}</span>}
+                                <span className="flex-1" />
+                                {group.complete && !asking && (
                                     <button
-                                        onClick={() => setViewingGroup(group)}
-                                        className="text-blue-400 hover:text-blue-300 hover:underline italic bg-transparent border-0 p-0 cursor-pointer"
+                                        onClick={() => setConfirming(group.id)}
+                                        disabled={working}
+                                        className="text-red-400 hover:text-red-300 disabled:opacity-50"
+                                        title={`Delete all ${count} memories of this group`}
                                     >
-                                        + {group.items.length - 1} related memories
+                                        Delete all {count}
                                     </button>
                                 )}
                             </div>
-                        </div>
 
-                        {/* ONLY show delete button if it's a document (has chunk_id/documentId) */}
-                        {group.isDocument && (
-                            <button
-                                onClick={() => deleteMemory(group.id)}
-                                className="text-red-400 hover:text-red-300 md:opacity-0 md:group-hover:opacity-100 transition-opacity p-2 ml-2"
-                                title="Delete entire conversation/document"
-                            >
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5">
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                                </svg>
-                            </button>
-                        )}
-                    </div>
-                ))}
-                {!loading && groupedMemories.length === 0 && <p className="text-gray-500 text-center">No memories found.</p>}
+                            {asking && (
+                                <div role="alertdialog" aria-label="Confirm deletion" className="mb-2 rounded bg-red-900/40 border border-red-700/60 px-3 py-2 text-sm text-red-100">
+                                    <p className="mb-2">This deletes all {count} {count === 1 ? 'memory' : 'memories'} listed below, for good.</p>
+                                    <div className="flex gap-2">
+                                        <button onClick={() => deleteGroup(group)} disabled={working} className="bg-red-600 hover:bg-red-500 text-white px-3 py-1 rounded disabled:opacity-50">
+                                            {working ? 'Deleting…' : `Delete ${count} ${count === 1 ? 'memory' : 'memories'}`}
+                                        </button>
+                                        <button onClick={() => setConfirming(null)} disabled={working} className="bg-gray-600 hover:bg-gray-500 text-white px-3 py-1 rounded">Cancel</button>
+                                    </div>
+                                </div>
+                            )}
+
+                            <ul className="space-y-1">
+                                {shown.map(memory => (
+                                    <li key={memory.id} className={`flex items-start gap-2 text-sm rounded px-2 py-1 ${memory.matched ? 'bg-yellow-900/30 text-yellow-50' : 'text-gray-100'}`}>
+                                        <span className="flex-1 min-w-0 whitespace-pre-wrap break-words">{memory.content}</span>
+                                        {!asking && (
+                                            <button
+                                                onClick={() => removeMemory(memory, group.id)}
+                                                disabled={working}
+                                                className="text-gray-400 hover:text-red-300 px-1 disabled:opacity-50"
+                                                title="Remove only this memory"
+                                                aria-label="Remove only this memory"
+                                            >
+                                                ✕
+                                            </button>
+                                        )}
+                                    </li>
+                                ))}
+                            </ul>
+
+                            {!asking && count > PREVIEW && (
+                                <button onClick={() => toggle(group.id)} className="mt-2 text-xs text-blue-400 hover:text-blue-300 underline">
+                                    {full ? 'Show fewer' : `Show all ${count} (${count - shown.length} more)`}
+                                </button>
+                            )}
+                            {!group.complete && <p className="mt-2 text-xs text-gray-400">Not every memory of this group could be read, so it cannot be deleted here.</p>}
+                        </div>
+                    );
+                })}
+                {!loading && groups.length === 0 && <p className="text-gray-500 text-center">No memories found.</p>}
             </div>
 
             {/* Pagination Controls */}
-            {!loading && total > 0 && (
+            {!loading && total > 0 && !debouncedQuery && (
                 <div className="flex justify-between items-center text-sm pt-2 border-t border-gray-600">
                     <div>
-                        Showing {page * limit + 1}-{Math.min((page + 1) * limit, total)} of {total}
+                        Page {page + 1} of {Math.max(1, Math.ceil(total / limit))}
                     </div>
                     <div className="flex gap-2">
                         <button
@@ -330,44 +462,6 @@ export function MemoryEditor({ characterId }: { characterId: number }) {
                         >
                             Next
                         </button>
-                    </div>
-                </div>
-            )}
-            {/* View Group Modal */}
-            {viewingGroup && (
-                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-                    <div className="bg-gray-800 rounded-lg p-6 max-w-2xl w-full shadow-xl border border-gray-700 max-h-[80vh] flex flex-col">
-                        <div className="flex justify-between items-center mb-4">
-                            <h3 className="text-lg font-bold text-white">
-                                Related Memories ({viewingGroup.items.length})
-                            </h3>
-                            <button
-                                onClick={() => setViewingGroup(null)}
-                                className="text-gray-400 hover:text-white"
-                            >
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                                </svg>
-                            </button>
-                        </div>
-
-                        <div className="flex-1 overflow-y-auto space-y-2 pr-2">
-                            {viewingGroup.items.map((mem: any) => (
-                                <div key={mem.id} className="bg-gray-700/50 p-3 rounded border border-gray-600">
-                                    <p className="text-sm text-gray-200 whitespace-pre-wrap">{mem.content}</p>
-                                    <p className="text-[10px] text-gray-500 mt-1">{new Date(mem.createdAt).toLocaleString()}</p>
-                                </div>
-                            ))}
-                        </div>
-
-                        <div className="mt-4 flex justify-end">
-                            <button
-                                onClick={() => setViewingGroup(null)}
-                                className="bg-gray-600 hover:bg-gray-500 text-white px-4 py-2 rounded text-sm"
-                            >
-                                Close
-                            </button>
-                        </div>
                     </div>
                 </div>
             )}

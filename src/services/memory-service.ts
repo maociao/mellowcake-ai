@@ -10,6 +10,33 @@ import { fetchWithTimeout, withTimeout, LIMITS } from '@/lib/timeout';
 const hindsightUrl = process.env.HINDSIGHT_API_URL || 'http://localhost:8888';
 const client = new HindsightClient({ baseUrl: hindsightUrl });
 
+export interface MemoryGroup {
+    /** The Hindsight document id: one stretch of conversation, or one memory added by hand. */
+    id: string;
+    date: string | null;
+    memories: { id: string; content: string; date: string | null; matched: boolean }[];
+    /** False when not every memory of the document could be read; deleting is then not offered. */
+    complete: boolean;
+}
+
+/** The document id inside a 0.2.1 chunk id (`<bank>_<document>_<index>`). */
+function documentOfChunk(chunkId: unknown): string | undefined {
+    if (typeof chunkId !== 'string') return undefined;
+    const match = chunkId.match(/_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_\d+$/) || chunkId.match(/_(session-\d+-msgs-\d+-\d+)_\d+$/);
+    return match?.[1];
+}
+
+/** No group is expected to be larger; one that is counts as incomplete. */
+const GROUP_MAX_MEMORIES = 500;
+
+/**
+ * Ids of documents and memories come from the browser and go into the path of a request to
+ * Hindsight, so they may only be what such an id looks like: no slashes, no dots alone.
+ */
+export function validMemoryRef(id: unknown): id is string {
+    return typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:~-]{0,199}$/.test(id) && !id.includes('..');
+}
+
 export const memoryService = {
     async createMemory(characterId: number, content: string) {
         const bankId = `character_${characterId}`;
@@ -292,12 +319,99 @@ export const memoryService = {
         }
     },
 
+    /**
+     * Memories grouped by the stretch of conversation (Hindsight document) they came from, newest
+     * first, each group complete. Deleting works per document, so the editor must never show part
+     * of one: a list of single memories cut into pages did exactly that.
+     */
+    async listGroups(characterId: number, limit: number = 8, offset: number = 0): Promise<{ groups: MemoryGroup[]; total: number }> {
+        const bankId = `character_${characterId}`;
+        // Throws when Hindsight cannot be reached: "no memories" and "could not look" must not look the same.
+        const response = await fetchWithTimeout(`${hindsightUrl}/v1/default/banks/${bankId}/documents?limit=${limit}&offset=${offset}`, {}, LIMITS.quick * 2);
+        if (!response.ok) {
+            if (response.status === 404) return { groups: [], total: 0 }; // no bank yet
+            throw new Error(`Failed to list documents: HTTP ${response.status}`);
+        }
+        const data = await response.json();
+        const documents: any[] = data.items || [];
+        const groups = await Promise.all(documents.map(doc => this.groupOf(characterId, String(doc.id), doc.retain_params?.event_date || doc.created_at)));
+        return {
+            // A stretch of conversation that left nothing to remember is still a document; it is not worth a card.
+            groups: groups.filter(group => group.memories.length > 0 || !group.complete),
+            total: Number(data.total) || groups.length,
+        };
+    },
+
+    /** Every memory of one document. `matched` marks the ones a search found. */
+    async groupOf(characterId: number, documentId: string, date?: string | null, matched: Set<string> = new Set()): Promise<MemoryGroup> {
+        const bankId = `character_${characterId}`;
+        const group: MemoryGroup = { id: documentId, date: date || null, memories: [], complete: false };
+        if (!validMemoryRef(documentId)) return group;
+        try {
+            const response = await fetchWithTimeout(`${hindsightUrl}/v1/default/banks/${bankId}/memories/list?document_id=${encodeURIComponent(documentId)}&limit=${GROUP_MAX_MEMORIES}`, {}, LIMITS.quick * 2);
+            if (!response.ok) return group;
+            const data = await response.json();
+            const items: any[] = data.items || [];
+            // Hindsight 0.2.1 ignores the filter, answers with every memory of the bank, and names
+            // the document only inside chunk_id. Keep this document's memories either way.
+            const own = items.filter(m => (m.document_id ?? documentOfChunk(m.chunk_id)) === documentId);
+            group.memories = own.map(m => ({ id: String(m.id), content: String(m.text || m.content || ''), date: m.date || m.mentioned_at || null, matched: matched.has(String(m.id)) }));
+            // Complete when the answer was not cut short: every memory the server has for this
+            // request is in it, so every memory of the document is too.
+            group.complete = (Number(data.total) || items.length) <= items.length;
+            if (!group.date) group.date = group.memories[0]?.date || null;
+        } catch (error) {
+            Logger.warn(`[Memory Service] Could not read the memories of document ${documentId}:`, error);
+        }
+        return group;
+    },
+
+    /** The groups that hold what a search found, best hit first, each complete with the hits marked. */
+    async searchGroups(characterId: number, query: string, maxGroups: number = 10): Promise<{ groups: MemoryGroup[]; total: number }> {
+        const bankId = `character_${characterId}`;
+        try {
+            const results = await withTimeout(client.recall(bankId, query), LIMITS.recall, 'Memory recall') as any;
+            const items: any[] = Array.isArray(results) ? results : (results?.results || results?.memories || []);
+            const hits = items.filter(r => (r.score ?? 1) >= 0.25 && r.document_id);
+            const matched = new Set(hits.map(r => String(r.id)));
+            const documents = [...new Set(hits.map(r => String(r.document_id)))].slice(0, maxGroups);
+            const groups = (await Promise.all(documents.map(id => this.groupOf(characterId, id, null, matched)))).filter(group => group.memories.length > 0);
+            return { groups, total: groups.length };
+        } catch (error) {
+            if (!/not found/i.test(String((error as Error)?.message || error))) Logger.error('[Memory Service] Memory search failed:', error);
+            return { groups: [], total: 0 };
+        }
+    },
+
+    /**
+     * Takes one memory out of use, or puts it back. Hindsight keeps a removed memory in an
+     * archive (it is left out of recall and of lists), so this can be undone; deleting a
+     * document cannot. Needs Hindsight 1.3; returns false when the server cannot do it.
+     */
+    async setMemoryRemoved(characterId: number, memoryId: string, removed: boolean): Promise<boolean> {
+        if (!validMemoryRef(memoryId)) return false;
+        const bankId = `character_${characterId}`;
+        try {
+            const response = await fetchWithTimeout(`${hindsightUrl}/v1/default/banks/${bankId}/memories/${encodeURIComponent(memoryId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(removed ? { state: 'invalidated', reason: 'Removed in the memory editor' } : { state: 'valid' }),
+            });
+            if (!response.ok) Logger.warn(`[Memory Service] Hindsight would not ${removed ? 'remove' : 'restore'} memory ${memoryId}: HTTP ${response.status}`);
+            return response.ok;
+        } catch (error) {
+            Logger.error('[Memory Service] Failed to change a memory:', error);
+            return false;
+        }
+    },
+
     async deleteMemory(characterId: number, documentId: string) {
+        if (!validMemoryRef(documentId)) throw new Error('Not a document id');
         const bankId = `character_${characterId}`;
         try {
             Logger.info(`[Memory Service] Deleting document ${documentId} from bank ${bankId}`);
             // Use fetch to delete
-            const response = await fetchWithTimeout(`${hindsightUrl}/v1/default/banks/${bankId}/documents/${documentId}`, {
+            const response = await fetchWithTimeout(`${hindsightUrl}/v1/default/banks/${bankId}/documents/${encodeURIComponent(documentId)}`, {
                 method: 'DELETE'
             });
             if (!response.ok) {

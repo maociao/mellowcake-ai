@@ -15,6 +15,18 @@ export async function GET(request: NextRequest) {
     }
 
     try {
+        if (searchParams.get('view') === 'groups') {
+            const size = Math.min(Math.max(Number.isFinite(limit) ? limit : 8, 1), 25);
+            const from = Math.max(Number.isFinite(offset) ? offset : 0, 0);
+            try {
+                return NextResponse.json(search.trim()
+                    ? await memoryService.searchGroups(characterId, search.trim().slice(0, 500))
+                    : await memoryService.listGroups(characterId, size, from));
+            } catch (error) {
+                Logger.error('Error listing memory groups:', error);
+                return new NextResponse('The memory service did not answer', { status: 502 });
+            }
+        }
         let result;
         if (search) {
             // If searching, use the search endpoint (Hindsight recall)
