@@ -13,6 +13,7 @@ import { stripImageCommands } from '@/lib/text-utils';
 import { readEventStream, visibleStreamText } from '@/lib/stream-client';
 import { waitForImage, isAbort } from '@/lib/image-job';
 import CallMode from '@/components/CallMode';
+import IdlePanel from '@/components/IdlePanel';
 import { AttachButtons, AttachedPreviews, SentPicture, isSentPicture, usePictureAttachments } from '@/components/PictureAttach';
 import { RelationshipPanel } from '@/components/RelationshipPanel';
 import { ReminderLedger } from '@/components/ReminderLedger';
@@ -2353,7 +2354,9 @@ export default function ChatPage() {
                 )
             }
 
-            {/* Chat Area */}
+            {/* Chat on the left; on a wide screen the idle video can slide in on the right. */}
+            <div className="flex flex-1 min-h-0">
+            <div className="flex flex-col flex-1 min-w-0">
             {/* Chat Area */}
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
                 {messages.map((msg, idx) => {
@@ -2774,6 +2777,9 @@ export default function ChatPage() {
                         </button>
                     </div>
                 </div>
+            </div>
+            </div>
+            {character && <IdlePanel characterId={character.id} characterName={character.name} paused={inCall} />}
             </div>
 
             {/* Delete Character Confirmation Modal */}
