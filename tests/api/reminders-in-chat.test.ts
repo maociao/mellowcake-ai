@@ -216,6 +216,23 @@ describe('how long before a reminder set in a chat is sent', () => {
         expect(new Date(row.nextDueAt!)).toEqual(new Date(2027, 0, 5, 9, 0));
     });
 
+    it('is still 15 minutes when "before" was said about something else', async () => {
+        // Happened: the reply ended with "I'll be here if you want to talk before 2 PM" and the reminder got no lead.
+        const { row } = await set('Remind me about the photo at 2 PM today', 'Two o\'clock, noted. I am around if you want to talk before then.', { when: 'today 14:00', what: 'photo', notify: '' });
+        expect(row.leadMinutes).toBe(15);
+        expect(new Date(row.nextDueAt!)).toEqual(new Date(2027, 0, 4, 13, 45));
+    });
+
+    it('knows a request for notice from a passing "before", "early" or "notice"', async () => {
+        const { askedForNotice } = await import('@/services/reminder-service');
+        for (const said of ['remind me half an hour before dinner', 'give me an hour of notice', "an hour's notice please", 'ten minutes early', '15 min ahead', 'a heads-up would be nice', 'tell me the day before', 'a little early is fine', 'let me know in advance']) {
+            expect(askedForNotice(said), said).toBe(true);
+        }
+        for (const said of ['talk to me before 2 PM', 'I got up early today', 'I notice you are quiet', 'like before', 'go ahead', 'fair warning: I bite', 'the meeting is at 2']) {
+            expect(askedForNotice(said), said).toBe(false);
+        }
+    });
+
     it('changes the reminder that is there when asked again with a different notice', async () => {
         const { character, persona, session } = await newChat();
         chatModel('Dinner at seven, got it.', { set: [{ when: 'today 19:00', what: 'dinner', notify: '' }] });
