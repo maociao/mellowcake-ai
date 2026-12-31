@@ -19,6 +19,21 @@ updates:
       security:
         applies-to: security-updates
         patterns: ["*"]
+  # The Hindsight memory service: hindsight_service/pyproject.toml names the version,
+  # uv.lock pins what it brings with it. Check a pull request for it by installing and
+  # restarting the service; the app's tests do not exercise it.
+  - package-ecosystem: uv
+    directory: /hindsight_service
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      hindsight:
+        applies-to: version-updates
+        patterns: ["*"]
+      hindsight-security:
+        applies-to: security-updates
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

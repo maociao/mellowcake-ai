@@ -1,0 +1,35 @@
+name: Hindsight
+
+# Runs only when the pinned Hindsight service changes (for example a Dependabot update):
+# the lockfile must match pyproject.toml, install cleanly, and the program must start far
+# enough to print its help.
+on:
+  pull_request:
+    paths:
+      - hindsight_service/**
+      - .github/workflows/hindsight.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hindsight-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Hindsight installs from the lockfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: hindsight_service
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: pipx install uv
+      - run: uv lock --check
+      - run: uv sync --frozen
+      - run: uv pip check
+      - run: .venv/bin/hindsight-api --help
