@@ -101,6 +101,10 @@ Changes that only touch documentation do not need the two reviews. CI (type-chec
 - Because the address is in the message text, both cleanups see the file as in use.
 - Stream event: `viewing` while pictures are being described.
 
+### 10. Idle loops
+- `IdleLoops.tsx` plays the loops of **one look** end to end with two stacked players (loops of one look start and end on the same picture; loops of different looks do not, so `idleClipsByLook` in `src/lib/idle-clips.ts` never mixes them). `CallMode` uses it as the backdrop of a call; `IdlePanel.tsx` uses it in the slide-out panel of the chat page.
+- `IdlePanel` renders nothing and loads no video on a screen under 1024 px, for a character without switched-on idle loops, and during a call. Closed, its players are unmounted. Open/closed is in `localStorage` (`idle-panel-open`), the look per character (`idle-panel-look-<id>`).
+
 ### 9. Reminders and notifications
 - Tables: `reminders` (one persona each; `kind` is `fixed` (weekdays + time of day) or `once`; `next_due_at` is what the scheduler reads), `reminder_runs` (one row per message sent: `message_id`, `done_at`), `push_subscriptions` (one per device), and `characters.can_reach_out` (off by default; nothing is ever sent for a character without it).
 - `reminderService.tick()` (`src/services/reminder-service.ts`) runs once a minute from `instrumentation.ts` and sends **at most one** due reminder. It returns without sending inside quiet hours (`settings` key `quiet_hours`), while a chat request arrived in the last 90 seconds or maintenance is running (`chatBusy` in `chat-pipeline.ts`), and it skips a reminder that is more than a day late. Missed turns collapse into one message because `next_due_at` is always recomputed from now.
