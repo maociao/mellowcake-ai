@@ -17,7 +17,7 @@ function searchTerms(text: string): string[] {
 }
 
 /**
- * Verbatim recall: finds old exchanges with this character that share distinctive words
+ * Verbatim recall: finds old exchanges with this character (its own chats, not meetings) that share distinctive words
  * with the current message and are no longer in the prompt window. Deliberately strict
  * (needs two distinct matching terms) - an irrelevant excerpt is worse than none.
  */
@@ -34,7 +34,7 @@ export const excerptService = {
                 FROM chat_messages_fts f
                 JOIN chat_messages m ON m.id = f.rowid
                 JOIN chat_sessions s ON s.id = m.session_id
-                WHERE chat_messages_fts MATCH ? AND s.character_id = ?
+                WHERE chat_messages_fts MATCH ? AND s.character_id = ? AND s.kind = 'chat'
                   AND NOT (m.session_id = ? AND m.id >= ?)
                 ORDER BY bm25(chat_messages_fts)
                 LIMIT 20

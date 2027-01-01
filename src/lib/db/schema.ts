@@ -68,6 +68,16 @@ export const chatSessions = sqliteTable('chat_sessions', {
     lastRetainedMessageId: integer('last_retained_message_id'), // Last message id sent to Hindsight
     lastProfiledMessageId: integer('last_profiled_message_id'), // Last message id folded into the relationship notes
     lastDiaryMessageId: integer('last_diary_message_id'), // Last message id covered by a diary entry
+    // 'chat' is one character with the user. 'meeting' is a scene between the characters in
+    // `participants` (see src/services/meeting-service.ts); `character_id` is then the first of them.
+    kind: text('kind').default('chat').notNull(),
+    participants: text('participants'), // meeting: JSON array of character ids
+    scenario: text('scenario'), // meeting: what the scene is
+    userPresent: integer('user_present', { mode: 'boolean' }).default(true), // meeting: the persona is in the scene
+    // meeting: JSON {"<character id>": {"retained": id, "diary": id}}. A meeting has two characters
+    // remembering it, so the single marks above are not enough.
+    characterMarks: text('character_marks'),
+    webSearch: integer('web_search', { mode: 'boolean' }).default(false), // meeting: both characters may search the internet
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
     updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
 });
@@ -86,6 +96,8 @@ export const chatMessages = sqliteTable('chat_messages', {
     // JSON array, one item per swipe: the web pages that reply drew on ([{title,url}]), or null.
     sources: text('sources'),
     viaCall: integer('via_call', { mode: 'boolean' }).default(false), // Said during a voice call
+    characterId: integer('character_id'), // Meeting: which character said this
+    direction: text('direction'), // Meeting: the direction this line was written to, kept for regenerating it
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 });
 

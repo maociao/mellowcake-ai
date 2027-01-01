@@ -614,7 +614,8 @@ Answer with JSON only.`;
         const userName = persona?.name || 'User';
 
         // The most recent chat between this character and this persona; a new one if there is none.
-        const sessions = (await db.select().from(chatSessions).where(eq(chatSessions.characterId, row.characterId)).orderBy(desc(chatSessions.updatedAt)))
+        // Never a meeting: a reminder is between the character and the user.
+        const sessions = (await db.select().from(chatSessions).where(and(eq(chatSessions.characterId, row.characterId), eq(chatSessions.kind, 'chat'))).orderBy(desc(chatSessions.updatedAt)))
             .filter(session => (session.personaId || 0) === (row.personaId || 0));
         const session = sessions[0] || (await chatService.createSession(row.characterId, row.personaId || undefined, undefined, undefined, false))[0];
         const history = await chatService.getMessages(session.id);

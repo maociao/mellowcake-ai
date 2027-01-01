@@ -10,6 +10,7 @@ import { personaService } from './persona-service';
 import { profileService } from './profile-service';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
+import { readMarks, rewindMarks, type MeetingMark } from '@/lib/meeting-context';
 
 export const chatService = {
     async createSession(characterId: number, personaId?: number, name?: string, lorebooks?: string[], includeFirstMessage: boolean = true) {
@@ -95,11 +96,12 @@ Task: Write an engaging opening message to start this conversation. Be true to y
     async getSessionsByCharacterId(characterId: number) {
         return await db.select()
             .from(chatSessions)
-            .where(eq(chatSessions.characterId, characterId))
+            // A meeting this character is in is not one of its chats.
+            .where(and(eq(chatSessions.characterId, characterId), eq(chatSessions.kind, 'chat')))
             .orderBy(desc(chatSessions.updatedAt));
     },
 
-    async addMessage(sessionId: number, role: 'user' | 'assistant' | 'system', content: string, promptUsed?: string, name?: string, viaCall = false, sources: unknown[] | null = null) {
+    async addMessage(sessionId: number, role: 'user' | 'assistant' | 'system', content: string, promptUsed?: string, name?: string, viaCall = false, sources: unknown[] | null = null, meeting: { characterId?: number; direction?: string } = {}) {
         // Update session timestamp & increment user turn count
         const updateData: any = { updatedAt: new Date().toISOString() };
 
@@ -121,6 +123,8 @@ Task: Write an engaging opening message to start this conversation. Be true to y
             swipes: JSON.stringify([content]),
             currentIndex: 0,
             sources: sources ? JSON.stringify([sources]) : null,
+            characterId: meeting.characterId ?? null,
+            direction: meeting.direction || null,
         }).returning();
     },
 
@@ -324,6 +328,7 @@ Task: Write an engaging opening message to start this conversation. Be true to y
             if (reaches(session.lastRetainedMessageId)) changes.lastRetainedMessageId = lastLeft;
             if (reaches(session.lastProfiledMessageId)) changes.lastProfiledMessageId = lastLeft;
             if (reaches(session.lastDiaryMessageId)) changes.lastDiaryMessageId = lastLeft;
+            if (session.characterMarks) changes.characterMarks = rewindMarks(session, messageId, lastLeft);
             tx.update(chatSessions).set(changes).where(eq(chatSessions.id, sessionId)).run();
             // Diary entries written wholly about the erased part.
             tx.delete(diaryEntries).where(and(eq(diaryEntries.sessionId, sessionId), gte(diaryEntries.fromMessageId, messageId))).run();
@@ -389,6 +394,17 @@ SUMMARY:`;
         return await db.update(chatSessions).set(markers).where(eq(chatSessions.id, sessionId));
     },
 
+    /** Moves one character's mark in a meeting (see `character_marks`). */
+    setCharacterMark(sessionId: number, characterId: number, mark: MeetingMark, messageId: number) {
+        db.transaction(tx => {
+            const session = tx.select({ characterMarks: chatSessions.characterMarks }).from(chatSessions).where(eq(chatSessions.id, sessionId)).get();
+            if (!session) return;
+            const marks = readMarks(session);
+            marks[String(characterId)] = { ...marks[String(characterId)], [mark]: messageId };
+            tx.update(chatSessions).set({ characterMarks: JSON.stringify(marks) }).where(eq(chatSessions.id, sessionId)).run();
+        });
+    },
+
     /** Timestamp of the most recent message exchanged with this character outside the given session. */
     async getLastMessageTimeElsewhere(characterId: number, personaId: number | null | undefined, excludeSessionId: number): Promise<string | null> {
         const rows = await db.select({ createdAt: chatMessages.createdAt })
@@ -396,6 +412,7 @@ SUMMARY:`;
             .innerJoin(chatSessions, eq(chatMessages.sessionId, chatSessions.id))
             .where(and(
                 eq(chatSessions.characterId, characterId),
+                eq(chatSessions.kind, 'chat'),
                 sql`${chatSessions.id} != ${excludeSessionId}`,
                 personaId ? eq(chatSessions.personaId, personaId) : sql`1 = 1`
             ))

@@ -112,6 +112,14 @@ function ensureSchema() {
     addColumn('character_looks', 'outfit', 'text');
     addColumn('character_looks', 'scene', 'text');
     addColumn('character_looks', 'pose', 'text');
+    addColumn('chat_sessions', 'kind', "text NOT NULL DEFAULT 'chat'");
+    addColumn('chat_sessions', 'participants', 'text');
+    addColumn('chat_sessions', 'scenario', 'text');
+    addColumn('chat_sessions', 'user_present', 'integer DEFAULT 1');
+    addColumn('chat_sessions', 'character_marks', 'text');
+    addColumn('chat_sessions', 'web_search', 'integer DEFAULT 0');
+    addColumn('chat_messages', 'character_id', 'integer');
+    addColumn('chat_messages', 'direction', 'text');
 
 
     // Full-text index over the raw transcript (verbatim recall of old conversations).

@@ -131,14 +131,18 @@ export function readDigest(raw: string): string {
  * Returns '' when nothing is worth keeping. Throws when the model does not answer or the answer
  * cannot be read, so the caller can try the slice again later.
  */
-export async function digestTranscript(messages: DigestMessage[], userName: string, charName: string, before: DigestMessage[] = []): Promise<string> {
+export async function digestTranscript(
+    messages: DigestMessage[], userName: string, charName: string, before: DigestMessage[] = [],
+    /** Another question about the same kind of transcript (a meeting, see meeting-memory.ts). */
+    prompt: (transcript: string, earlier: string) => string = (transcript, earlier) => digestPrompt(transcript, userName, charName, earlier),
+): Promise<string> {
     const parts: string[] = [];
     const chunks = chunkLines(transcriptLines(messages, userName, charName));
     const earlier = chunks.length > 0 ? transcriptLines(before, userName, charName).join('\n').slice(-EARLIER_MAX_CHARS) : '';
     for (const [index, chunk] of chunks.entries()) {
         // The chat model is the one in memory at this point, and num_ctx is left at the chat's own
         // value: asking for another size would make Ollama load the model again.
-        const raw = await llmService.chat(CONFIG.OLLAMA_CHAT_MODEL, [{ role: 'user', content: digestPrompt(chunk, userName, charName, index === 0 ? earlier : '') }], {
+        const raw = await llmService.chat(CONFIG.OLLAMA_CHAT_MODEL, [{ role: 'user', content: prompt(chunk, index === 0 ? earlier : '') }], {
             temperature: 0,
             // Room for every entry at full length, so the answer is not cut off mid-JSON.
             num_predict: 1200,

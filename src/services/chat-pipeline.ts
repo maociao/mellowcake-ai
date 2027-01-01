@@ -10,6 +10,8 @@ import { lorebookService } from './lorebook-service';
 import { profileService } from './profile-service';
 import { rawSqlite } from '@/lib/db';
 import { diaryService } from './diary-service';
+import { runMeetingMaintenance } from './meeting-memory';
+import { participantIds } from '@/lib/meeting-context';
 import { excerptService } from './excerpt-service';
 import { contextManager, formatTimeAgo, parseDbDate, cleanMessageContent, estimateTokens, charsPerTokenFrom, withoutSearchReminders, type BuildContextResult, type PromptSample } from '@/lib/context-manager';
 import { trimResponse, sanitizeQuotes } from '@/lib/text-utils';
@@ -490,16 +492,17 @@ export function noteChatActivity() {
  * Afterwards the chat model is loaded again so the next message does not wait for it.
  * Progress is tracked by markers in the database, so work lost to a restart is picked up later.
  */
-export function runMaintenance(args: MaintenanceArgs) {
+export function runMaintenance(args: MaintenanceArgs): Promise<void> {
     const { sessionId, built } = args;
     noteChatActivity();
 
-    (async () => {
+    // Resolves when the part done at once is finished; the deferred part is on its timer by then.
+    return (async () => {
         const session = await chatService.getSessionById(sessionId);
         if (!session) return;
         const all = await chatService.getMessages(sessionId);
         const turnCount = session.userTurnCount || 0;
-        const reflectionDue = CONFIG.PERIODIC_REFLECTION && turnCount > 0 && turnCount % 13 === 0 && all[all.length - 1]?.role === 'assistant';
+        const reflectionDue = CONFIG.PERIODIC_REFLECTION && session.kind === 'chat' && turnCount > 0 && turnCount % 13 === 0 && all[all.length - 1]?.role === 'assistant';
 
         const existing = maintenanceState.pending.get(sessionId);
         if (existing?.timer) clearTimeout(existing.timer);
@@ -625,6 +628,8 @@ async function runDeferredMaintenance(entry: PendingMaintenance) {
         const userName = persona?.name || 'User';
         const session = await chatService.getSessionById(sessionId);
         if (!session) return;
+        // A meeting is remembered by both of its characters, each from their own side.
+        if (session.kind === 'meeting') return await runMeetingMaintenance(sessionId);
         const all = await chatService.getMessages(sessionId);
 
         // --- Long-term memory + relationship profile ---
@@ -697,6 +702,13 @@ async function diarySweep() {
              JOIN chat_messages m ON m.session_id = s.id
              WHERE m.created_at > datetime('now', '-14 days')`
         ).all() as { id: number }[];
+        // A meeting is filed under its first character; the other one keeps a diary of it too.
+        const meetings = rawSqlite.prepare(
+            `SELECT s.kind, s.participants FROM chat_sessions s
+             WHERE s.kind = 'meeting'
+               AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = s.id AND m.created_at > datetime('now', '-14 days'))`
+        ).all() as { kind: string; participants: string | null }[];
+        for (const id of meetings.flatMap(participantIds)) if (!recent.some(r => r.id === id)) recent.push({ id });
         if (recent.length === 0) return;
         const countEntries = () => (rawSqlite.prepare('SELECT COUNT(*) AS n FROM diary_entries').get() as { n: number }).n;
         const before = countEntries();

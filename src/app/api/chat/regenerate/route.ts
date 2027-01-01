@@ -35,6 +35,7 @@ export async function POST(request: NextRequest) {
 
         const session = await chatService.getSessionById(sessionId);
         if (!session) return new NextResponse('Session not found', { status: 404 });
+        if (session.kind !== 'chat') return new NextResponse('That is a meeting, not a chat', { status: 400 });
 
         const character = await characterService.getById(session.characterId);
         if (!character) return new NextResponse('Character not found', { status: 404 });

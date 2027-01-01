@@ -49,7 +49,15 @@ export async function PATCH(
         if (isNaN(id)) return new NextResponse('Invalid ID', { status: 400 });
 
         const body = await request.json();
-        const updatedSession = await chatService.updateSession(id, body);
+        // Only what the chat page changes. What kind of session it is, and who is in it, is not among them.
+        const session = await chatService.getSessionById(id);
+        if (!session) return new NextResponse('Session not found', { status: 404 });
+        if (session.kind !== 'chat') return new NextResponse('That is a meeting; change it on its own page', { status: 400 });
+        const changes: Parameters<typeof chatService.updateSession>[1] = {};
+        for (const key of ['name', 'personaId', 'lorebooks', 'responseStyle', 'shortTemperature', 'longTemperature', 'autoplay'] as const) {
+            if (body && body[key] !== undefined) (changes as Record<string, unknown>)[key] = body[key];
+        }
+        const updatedSession = await chatService.updateSession(id, changes);
         return NextResponse.json(updatedSession);
     } catch (error) {
         Logger.error('Error updating session:', error);

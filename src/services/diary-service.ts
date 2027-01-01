@@ -1,10 +1,12 @@
 import { db } from '@/lib/db';
 import { diaryEntries, chatSessions, chatMessages, characters, personas } from '@/lib/db/schema';
-import { and, asc, desc, eq, gt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray } from 'drizzle-orm';
 import { llmService } from './llm-service';
 import { CONFIG } from '@/config';
 import { Logger } from '@/lib/logger';
 import { cleanMessageContent, parseDbDate } from '@/lib/context-manager';
+import { markOf, oneLine, participantIds } from '@/lib/meeting-context';
+import { chatService } from './chat-service';
 
 const SITTING_GAP_MS = 3 * 60 * 60 * 1000; // a conversation "sitting" ends after 3h of silence
 const MIN_MESSAGES = 6;
@@ -12,6 +14,15 @@ const LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000; // never back-fill conversations o
 const MAX_TRANSCRIPT_CHARS = 16000;
 
 let running = false; // one diary job at a time; they share the GPU with the chat
+
+/** "a scene in which you met Mara, with Sam there". */
+async function meetingLabel(session: typeof chatSessions.$inferSelect, characterId: number, userName: string): Promise<string> {
+    const otherIds = participantIds(session).filter(id => id !== characterId);
+    const others = otherIds.length > 0 ? await db.select({ name: characters.name }).from(characters).where(inArray(characters.id, otherIds)) : [];
+    const names = others.map(o => oneLine(o.name, 80)).filter(Boolean).join(' and ') || 'someone';
+    const user = oneLine(userName, 80) || 'User';
+    return `a scene in which you met ${names}${session.userPresent === false ? `; ${user} was not there` : `, with ${user} there`}`;
+}
 
 export const diaryService = {
     async list(characterId: number, personaId?: number | null, limit: number = 50) {
@@ -54,18 +65,28 @@ export const diaryService = {
             if (!character) return;
 
             const now = Date.now();
-            const sessions = await db.select().from(chatSessions)
-                .where(eq(chatSessions.characterId, characterId))
+            const chats = await db.select().from(chatSessions)
+                .where(and(eq(chatSessions.characterId, characterId), eq(chatSessions.kind, 'chat')))
                 .orderBy(desc(chatSessions.updatedAt))
                 .limit(5);
+            // Meetings this character was in: each of the two writes an entry of their own.
+            const meetings = (await db.select().from(chatSessions)
+                .where(eq(chatSessions.kind, 'meeting'))
+                .orderBy(desc(chatSessions.updatedAt)))
+                .filter(session => participantIds(session).includes(characterId))
+                .slice(0, 5);
 
             let written = 0;
-            for (const session of sessions) {
+            for (const session of [...chats, ...meetings]) {
                 if (written >= 2) break; // keep each pass short
+                const meeting = session.kind === 'meeting';
+                // A chat keeps one mark. A meeting has two diarists, so each has their own; it is not
+                // read off the entries, or deleting an entry would have it written again.
+                const mark = meeting ? markOf(session, characterId, 'diary') : session.lastDiaryMessageId || 0;
                 const pending = await db.select().from(chatMessages)
                     .where(and(
                         eq(chatMessages.sessionId, session.id),
-                        gt(chatMessages.id, session.lastDiaryMessageId || 0)
+                        gt(chatMessages.id, mark)
                     ))
                     .orderBy(asc(chatMessages.id));
                 if (pending.length < MIN_MESSAGES) continue;
@@ -85,9 +106,12 @@ export const diaryService = {
                 const stillActive = end === pending.length && now - lastTime < SITTING_GAP_MS;
                 if (stillActive) continue;
 
-                const markDone = async () => db.update(chatSessions)
-                    .set({ lastDiaryMessageId: sitting[sitting.length - 1].id })
-                    .where(eq(chatSessions.id, session.id));
+                const markDone = async () => {
+                    if (meeting) return chatService.setCharacterMark(session.id, characterId, 'diary', sitting[sitting.length - 1].id);
+                    await db.update(chatSessions)
+                        .set({ lastDiaryMessageId: sitting[sitting.length - 1].id })
+                        .where(eq(chatSessions.id, session.id));
+                };
 
                 if (sitting.length < MIN_MESSAGES || now - lastTime > LOOKBACK_MS) {
                     await markDone(); // too short or too old to be worth an entry
@@ -100,7 +124,7 @@ export const diaryService = {
                     if (persona) userName = persona.name;
                 }
 
-                const content = await this.writeEntry(character, userName, sitting, new Date(lastTime));
+                const content = await this.writeEntry(character, userName, sitting, new Date(lastTime), meeting ? await meetingLabel(session, characterId, userName) : undefined);
                 if (content) {
                     await db.insert(diaryEntries).values({
                         characterId,
@@ -128,7 +152,9 @@ export const diaryService = {
         character: { name: string; personality: string },
         userName: string,
         messages: { role: string; content: string; name?: string | null }[],
-        date: Date
+        date: Date,
+        /** What the transcript is, when it is not a conversation with the user ("a scene in which you met ..."). */
+        occasion?: string
     ): Promise<string | null> {
         let transcript = messages
             .map(m => `${m.name || (m.role === 'user' ? userName : character.name)}: ${cleanMessageContent(m.content)}`)
@@ -142,7 +168,7 @@ export const diaryService = {
 
         const prompt = `You are ${character.name}. Personality: ${character.personality}
 
-Below is your conversation with ${userName} from ${dateLabel}. Write a short private diary entry about it in first person, in your own voice.
+Below is ${occasion || `your conversation with ${userName}`} from ${dateLabel}. Write a short private diary entry about it in first person, in your own voice.
 - 3 to 5 sentences.
 - Say what actually happened and what you talked about, how it made you feel, and anything you want to remember or follow up on next time.
 - Only mention things that are in the conversation. Do not invent events.

@@ -145,7 +145,8 @@ describe('a check-in during the day', () => {
         await say(session.id, persona.id, 'All good here.');
         await vi.waitFor(async () => expect((await row(id)).unanswered).toBe(0));
         expect((await due(id)).getDate()).toBe(again.getDate() + 1);
-    });
+        // Two chat turns and three deliveries: over four seconds alone, and past the usual five when the whole suite runs.
+    }, 20_000);
 
     it('is moved on when the user has only just written', async () => {
         const { id, persona, session } = await setUp(at(4, 8), { kind: 'loose', perDay: 1, from: '09:00', to: '21:00' });
