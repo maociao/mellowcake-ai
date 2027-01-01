@@ -3,11 +3,13 @@ import { DEFAULT_REPLY_TOKENS } from '@/lib/reply-limits';
 import { chatService } from '@/services/chat-service';
 import { characterService } from '@/services/character-service';
 import { personaService } from '@/services/persona-service';
-import { llmService, type GenerationStats } from '@/services/llm-service';
-import { prepareContext, finalizeResponse, ndjsonResponse, resolveLorebookNames, effectiveOptions } from '@/services/chat-pipeline';
+import { getContextLimit, llmService, type GenerationStats } from '@/services/llm-service';
+import { prepareContext, finalizeResponse, ndjsonResponse, noteChatActivity, resolveLorebookNames, effectiveOptions } from '@/services/chat-pipeline';
 import { PerformanceLogger } from '@/lib/performance-logger';
 import { Logger } from '@/lib/logger';
 import { CONFIG } from '@/config';
+import { cleanMessageContent } from '@/lib/context-manager';
+import { MAX_DRAFT_CHARS, REWRITE_SCHEMA, readRewrite, rewritePrompt, rewriteTokens, usableDraft } from '@/lib/rewrite-draft';
 
 export async function POST(request: NextRequest) {
     try {
@@ -17,6 +19,11 @@ export async function POST(request: NextRequest) {
 
         if (!sessionId) {
             return new NextResponse('Missing sessionId', { status: 400 });
+        }
+        // With a draft, the persona's next message is not invented: what the user typed is reworded in the persona's voice.
+        const draft = body.draft === undefined ? null : usableDraft(body.draft);
+        if (body.draft !== undefined && !draft) {
+            return new NextResponse(`Nothing to rewrite, or more than ${MAX_DRAFT_CHARS} characters`, { status: 400 });
         }
 
         const model = CONFIG.OLLAMA_CHAT_MODEL;
@@ -36,6 +43,37 @@ export async function POST(request: NextRequest) {
 
         const history = await chatService.getMessages(sessionId);
         logger.endTimer('preprocessing');
+
+        if (draft) {
+            // A persona can be a character card of its own; that card then says who the user is.
+            const linked = persona?.characterId && persona.characterId !== character.id ? await characterService.getById(persona.characterId) : null;
+            // As in the chat prompt: in the persona's own text {{user}} is the user; in a card used as the user, {{char}} is.
+            const own = (persona?.description || '').replace(/{{char}}/gi, () => character.name).replace(/{{user}}/gi, () => userName);
+            const card = [linked?.description, linked?.personality].filter(Boolean).join('\n\n').replace(/{{char}}/gi, () => userName).replace(/{{user}}/gi, () => character.name);
+            const about = [own, card].filter(Boolean).join('\n\n');
+            // The user is writing: reminders and maintenance wait, as they do for a chat message.
+            noteChatActivity();
+            const messages = rewritePrompt({
+                userName,
+                charName: character.name.trim(),
+                persona: about,
+                recent: history.slice(-8).map(m => ({ fromUser: m.role === 'user', text: cleanMessageContent(m.content) })),
+                draft,
+            });
+            Logger.info(`[Impersonate API] Rewording a draft for persona ${userName}...`);
+            logger.startTimer('llm_generation');
+            // The chat model at the chat's own context size: it is the one in memory, and another size would make Ollama reload it.
+            const raw = await llmService.chat(model, messages, { temperature: 0.4, num_predict: rewriteTokens(draft), num_ctx: await getContextLimit(model), format: REWRITE_SCHEMA });
+            Logger.llm('rewrite-draft', { messages, response: raw, model });
+            logger.endTimer('llm_generation');
+            logger.endTimer('total');
+            logger.flush();
+            // An answer that cannot be read leaves the user's own words as they are.
+            const reworded = readRewrite(raw, draft);
+            const answer = { content: reworded || draft, rewritten: !!reworded };
+            if (wantsStream) return ndjsonResponse(async emit => { emit({ type: 'done', ...answer }); });
+            return NextResponse.json(answer);
+        }
 
         const llmOptions = effectiveOptions(session, options);
 
