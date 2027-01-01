@@ -1306,6 +1306,54 @@ export default function ChatPage() {
         }
     };
 
+    // What the box held before the last rewrite, and what the rewrite put there. While the box still
+    // shows the rewrite, the button takes it back; any edit by the user ends that.
+    const [rewritten, setRewritten] = useState<{ original: string; result: string } | null>(null);
+    const canUndoRewrite = !!rewritten && rewritten.result === input;
+    const [rewriting, setRewriting] = useState(false);
+
+    /** Rewrites what is typed in the box in the voice of the persona, keeping what it says. */
+    const handleRewrite = async () => {
+        if (canUndoRewrite && rewritten) {
+            setInput(rewritten.original);
+            setRewritten(null);
+            return;
+        }
+        const original = input;
+        const sessionId = currentSessionId;
+        if (busyRef.current || isLoading || !sessionId || !original.trim()) return;
+        busyRef.current = true;
+        setIsLoading(true);
+        setRewritten(null);
+        setRewriting(true);
+        try {
+            const res = await fetch('/api/chat/impersonate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId, personaId: selectedPersonaId, draft: original, stream: false })
+            });
+            if (!res.ok) throw new Error(await res.text());
+            const data = await res.json();
+            const result = String(data.content || '').trim();
+            // Another chat was opened meanwhile: this rewrite belongs to the one that was left.
+            if (sessionRef.current !== sessionId) return;
+            if (!data.rewritten || !result) {
+                setReplyNotice('The message could not be rewritten; it is unchanged.');
+            } else if (result !== original.trim()) {
+                // The box is read-only while this runs, so it still holds what was sent.
+                setInput(result);
+                setRewritten({ original, result });
+            }
+        } catch (e) {
+            Logger.error('Failed to rewrite the draft', e);
+            setReplyNotice('The message could not be rewritten; it is unchanged.');
+        } finally {
+            setRewriting(false);
+            busyRef.current = false;
+            setIsLoading(false);
+        }
+    };
+
     // --- Image Generation Logic ---
     const processingImages = useRef<Set<number>>(new Set());
     // Pictures that could not be made, by message. They wait for the Retry button: trying again
@@ -2630,7 +2678,7 @@ export default function ChatPage() {
                     )
                 })}
 
-                {isLoading && !messages.some(m => m.streaming) && (
+                {isLoading && !rewriting && !messages.some(m => m.streaming) && (
                     <div className="flex justify-start">
                         <div className="bg-gray-700 text-gray-100 rounded-2xl rounded-bl-none px-4 py-2">
                             <span className="animate-pulse">...</span>
@@ -2688,6 +2736,26 @@ export default function ChatPage() {
                     </div>
                 )}
                 <div className="flex items-end gap-2 bg-gray-900 rounded-2xl p-2 border border-gray-700 focus-within:border-blue-500 transition-colors relative">
+                    <div className="flex flex-col items-center gap-1 flex-shrink-0">
+                    <button
+                        onClick={handleRewrite}
+                        disabled={isLoading || !currentSessionId || (!canUndoRewrite && !input.trim())}
+                        className={`p-2 rounded-full transition-colors hover:bg-gray-700 disabled:opacity-40 disabled:hover:bg-transparent ${canUndoRewrite ? 'text-purple-300 hover:text-white' : 'text-gray-400 hover:text-purple-300'}`}
+                        title={canUndoRewrite ? 'Put back what I wrote' : `Rewrite what I wrote in ${currentPersona?.name?.trim() || 'my persona'}'s voice`}
+                        aria-label={canUndoRewrite ? 'Put back what I wrote' : 'Rewrite my message in my persona\'s voice'}
+                    >
+                        {rewriting ? (
+                            <div className="w-6 h-6 p-0.5"><div className="animate-spin h-full w-full border-2 border-purple-300 border-t-transparent rounded-full" /></div>
+                        ) : canUndoRewrite ? (
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3" />
+                            </svg>
+                        ) : (
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 002.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 00-2.456 2.456z" />
+                            </svg>
+                        )}
+                    </button>
                     <button
                         onClick={handleImpersonate}
                         disabled={isLoading}
@@ -2702,6 +2770,7 @@ export default function ChatPage() {
                             )}
                         </div>
                     </button>
+                    </div>
                     <textarea
                         ref={textareaRef}
                         value={input}
@@ -2722,6 +2791,7 @@ export default function ChatPage() {
                             e.preventDefault();
                             void pictures.addFiles(pasted);
                         }}
+                        readOnly={rewriting}
                         placeholder="Type a message..."
                         className="flex-1 self-stretch bg-transparent text-white placeholder-gray-500 focus:outline-none resize-none max-h-72 py-2 px-2"
                         style={{ minHeight: '88px' }}
