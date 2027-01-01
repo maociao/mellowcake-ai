@@ -240,7 +240,9 @@ export const memoryService = {
         personaName: string = 'User',
         characterName: string = 'Assistant',
         /** Notes on the slice (see memory-digest.ts). When given, they are stored in place of the transcript. */
-        notes?: string
+        notes?: string,
+        /** What the text is, for Hindsight. Left out, it is a conversation between the character and the persona. */
+        context?: string
     ) {
         if (messages.length === 0) return false;
         const bankId = `character_${characterId}`;
@@ -255,7 +257,7 @@ export const memoryService = {
 
         try {
             const result = await client.retain(bankId, text, {
-                context: `${notes != null ? 'Notes on a conversation' : 'Conversation'} between ${characterName} and ${personaName}`,
+                context: context || `${notes != null ? 'Notes on a conversation' : 'Conversation'} between ${characterName} and ${personaName}`,
                 timestamp: isNaN(stamp.getTime()) ? new Date() : stamp,
                 documentId: `session-${sessionId}-msgs-${messages[0].id}-${last.id}`,
             });

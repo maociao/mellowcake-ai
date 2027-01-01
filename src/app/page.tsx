@@ -51,6 +51,10 @@ export default function Home() {
         <h1 className="text-2xl font-bold bg-gradient-to-r from-blue-400 to-purple-500 text-transparent bg-clip-text">
           Mellowcake AI
         </h1>
+        <div className="flex items-center gap-1">
+        <Link href="/meet" className="px-3 py-1.5 text-sm text-gray-300 hover:text-white rounded-lg hover:bg-gray-800 transition-colors" title="Two characters in one scene">
+          Meetings
+        </Link>
         <button
           onClick={() => setShowSettings(true)}
           className="p-2 text-gray-400 hover:text-white transition-colors"
@@ -60,6 +64,7 @@ export default function Home() {
             <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 11-3 0m3 0a1.5 1.5 0 10-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-9.75 0h9.75" />
           </svg>
         </button>
+        </div>
       </header>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">

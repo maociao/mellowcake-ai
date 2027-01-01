@@ -2,7 +2,7 @@
 import { HindsightClient } from '@vectorize-io/hindsight-client';
 import { db } from '@/lib/db';
 import { chatMessages, chatSessions, personas, characters } from '@/lib/db/schema';
-import { eq, asc, desc } from 'drizzle-orm';
+import { and, eq, asc, desc } from 'drizzle-orm';
 import { memoryService } from '@/services/memory-service';
 
 const hindsightUrl = process.env.HINDSIGHT_API_URL || 'http://localhost:8888';
@@ -32,7 +32,7 @@ async function main() {
         try {
             const sessions = await db.select()
                 .from(chatSessions)
-                .where(eq(chatSessions.characterId, parseInt(characterId)))
+                .where(and(eq(chatSessions.characterId, parseInt(characterId)), eq(chatSessions.kind, 'chat')))
                 .orderBy(desc(chatSessions.updatedAt))
                 .all();
 
@@ -59,6 +59,8 @@ async function main() {
             const session = await db.select().from(chatSessions).where(eq(chatSessions.id, sessionId)).get();
 
             if (!session) { console.error("Session not found (in DB)."); process.exit(1); }
+            // A meeting is remembered by two characters, each from their own side; this would store it as one character's chat.
+            if (session.kind === 'meeting') { console.error("That session is a meeting; it cannot be reprocessed as a chat."); process.exit(1); }
 
             const charData = await db.select().from(characters).where(eq(characters.id, parseInt(characterId))).get();
             const personaData = session.personaId ? await db.select().from(personas).where(eq(personas.id, session.personaId)).get() : null;

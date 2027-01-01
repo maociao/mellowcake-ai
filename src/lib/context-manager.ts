@@ -150,7 +150,10 @@ export function cleanMessageContent(content: string): string {
         .trim();
 }
 
-const IMAGE_GEN_INSTRUCTION = `[Image Generation]
+/** How a long-form reply is written; shared with meetings (meeting-context.ts). */
+export const LONG_STYLE_LINE = `Responses are usually short and conversational. When the moment needs more (an explanation, several points, a scene that has to play out), take the room and finish the thought; never start a list you cannot finish. Italicize actions and descriptions with asterisks, and avoid quotation marks. Use markdown. Use ellipses (...) for pauses and commas for natural breaks in speech to convey emotion.`;
+
+export const IMAGE_GEN_INSTRUCTION = `[Image Generation]
 You can generate an image to illustrate the current scene, an object, or your appearance. To do this, include the following tag at the end of your response:
 [GENERATE_IMAGE: <very detailed visual description of characters, clothing, objects, setting, and lighting>]
 Use this feature when the user asks for a picture OR on your own initiative if the moment merits a visual aid (e.g. changing clothes, entering a new location, showing an item). Use commas to separate details and parentheses to group related details. Do not use character names, just use descriptions of their appearance. Do not ask for permission, just do it.`;
@@ -187,7 +190,7 @@ const reminderToolInstruction = (userName: string, charName: string, kept: strin
 ${charName} can keep reminders for ${userName} and message ${userName} when one is due: on a schedule ("every weekday at 7:30") or once ("tomorrow at 3 pm"). When ${userName} asks for one and gives a time, ${charName} simply agrees in their own words and it is set up automatically; the same goes for stopping one. A reminder needs a day and a time: if ${userName} gives none, ${charName} asks for it.
 ${kept.length > 0 ? `Reminders ${charName} keeps for ${userName} now:\n${kept.map(line => `- ${line}`).join('\n')}` : `${charName} keeps no reminders for ${userName} yet.`}`;
 
-function describe(name: string, c: DBCharacter, replace: (t: string) => string): string {
+export function describe(name: string, c: DBCharacter, replace: (t: string) => string): string {
     const parts: string[] = [];
     if (c.appearance) parts.push(`${name}'s appearance: ${replace(c.appearance)}`);
     if (c.personality) parts.push(`${name}'s personality: ${replace(c.personality)}`);
@@ -231,7 +234,7 @@ export const contextManager = {
         const sys: string[] = [];
         const styleLine = responseStyle === 'short'
             ? `Respond with 2 or 3 sentences, like a text message. Use emojis to express emotion. Use ellipses (...) for pauses and commas for natural breaks in speech.`
-            : `Responses are usually short and conversational. When the moment needs more (an explanation, several points, a scene that has to play out), take the room and finish the thought; never start a list you cannot finish. Italicize actions and descriptions with asterisks, and avoid quotation marks. Use markdown. Use ellipses (...) for pauses and commas for natural breaks in speech to convey emotion.`;
+            : LONG_STYLE_LINE;
 
         if (mode === 'chat') {
             sys.push(responseStyle === 'short'

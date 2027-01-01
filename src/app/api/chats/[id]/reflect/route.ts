@@ -11,6 +11,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
             return new NextResponse('Invalid session ID', { status: 400 });
         }
 
+        const session = await chatService.getSessionById(sessionId);
+        if (session && session.kind !== 'chat') return new NextResponse('That is a meeting, not a chat', { status: 400 });
+
         const result = await chatService.generateSessionReflection(sessionId);
 
         if (result && result.success) {

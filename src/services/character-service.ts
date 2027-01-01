@@ -7,6 +7,7 @@ import { eq, ne, inArray, sql } from 'drizzle-orm';
 import fs from 'fs';
 import path from 'path';
 import { Logger } from '@/lib/logger';
+import { participantIds } from '@/lib/meeting-context';
 
 // Helper to extract PNG metadata (reused logic, but adapted)
 function extractPngMetadata(buffer: Buffer): any | null {
@@ -63,6 +64,7 @@ export const characterService = {
                 lastInteraction: sql<string>`max(${chatSessions.updatedAt})`
             })
             .from(chatSessions)
+            .where(eq(chatSessions.kind, 'chat'))
             .groupBy(chatSessions.characterId);
 
         const interactionMap = new Map(lastInteractions.map(i => [i.characterId, i.lastInteraction]));
@@ -160,6 +162,10 @@ export const characterService = {
             tx.delete(memories).where(eq(memories.characterId, id)).run();
             // Messages go with their session.
             tx.delete(chatSessions).where(eq(chatSessions.characterId, id)).run();
+            // A meeting cannot go on without one of its two characters.
+            for (const meeting of tx.select().from(chatSessions).where(eq(chatSessions.kind, 'meeting')).all()) {
+                if (participantIds(meeting).includes(id)) tx.delete(chatSessions).where(eq(chatSessions.id, meeting.id)).run();
+            }
             // A persona that shared this character's memories stays, as an ordinary persona:
             // it may be in use in chats with other characters.
             tx.update(personas).set({ characterId: null }).where(eq(personas.characterId, id)).run();
