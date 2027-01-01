@@ -243,13 +243,16 @@ export function buildMeetingMessages(input: MeetingContextInput): BuildContextRe
     }
 
     const direction = oneLine(input.direction || '', MAX_DIRECTION_CHARS);
-    if (direction) {
-        turn.push(`\nDirection for this reply from the author of the scene. Nobody in the scene said or heard it, and ${self} does not mention it: ${direction}`);
-    }
     // Next to the line being answered, and in the form `withoutSearchReminders` takes out again
     // once the search has been done.
     if (input.webSearch) turn.push(`\n[Tools] ${self} can search the web. To use it, reply with only: [SEARCH: <short query>]. Use it when someone in the scene asks ${self} to look something up, or the talk turns on news, weather or other current facts. ${self} knows no news without it, and never acts out a search (no typing sounds, no "let me check").`);
     turn.push(`\nWrite ${self}'s next reply in the scene. ${self} speaks and acts for ${self} alone and writes no lines for ${others}. ${LONG_STYLE_LINE}`);
+    // Last in this block, and once more under the line being answered (below). Measured on a
+    // running scene: placed among the other instructions, and worded as something the speaker
+    // "does not mention", it was followed in 0 of 5 replies; here alone in 1 of 5; in both places in 5 of 5.
+    if (direction) {
+        turn.push(`\n[What happens in this reply]\nThe author of the scene has decided what happens next: ${direction}\n${self}'s reply plays this out now, as something that happens in the scene, in ${self}'s own actions and words. It comes before anything else ${self} was going to say. The sentence above is not quoted.`);
+    }
     const turnContent = turn.join('\n');
 
     // ---------- Transcript window ----------
@@ -265,7 +268,8 @@ export function buildMeetingMessages(input: MeetingContextInput): BuildContextRe
     const cost = (m: ChatMessage) => estimateTokens(m.content, perToken) + overhead;
 
     // Room for the two stand-in lines below, whether or not they are needed.
-    const fixedTokens = estimateTokens(systemContent, perToken) + estimateTokens(turnContent, perToken) + 4 * overhead + 40;
+    const fixedTokens = estimateTokens(systemContent, perToken) + estimateTokens(turnContent, perToken) + 4 * overhead + 40
+        + (direction ? estimateTokens(direction, perToken) + 40 : 0);
     const historyBudget = Math.max(600, input.numCtx - input.numPredict - fixedTokens - 96);
 
     let startIndex = 0;
@@ -296,6 +300,12 @@ export function buildMeetingMessages(input: MeetingContextInput): BuildContextRe
     else {
         if (out[0].role === 'assistant') out.unshift({ role: 'user', content: '(The scene is under way.)' });
         if (out[out.length - 1].role === 'assistant') out.push({ role: 'user', content: `(Nobody else speaks. ${self} goes on.)` });
+    }
+    // Right where the model starts writing, which is what outweighs the pull of the conversation
+    // so far. In the prompt only; the saved line of whoever spoke last is not changed.
+    if (direction) {
+        const last = out[out.length - 1];
+        out[out.length - 1] = { ...last, content: `${last.content}\n\n(What happens next, decided by the author of the scene: ${/[.!?]$/.test(direction) ? direction : `${direction}.`} ${self}'s reply plays this out now.)` };
     }
     out.splice(out.length - 1, 0, { role: 'system', content: turnContent });
     const messages: ChatMessage[] = [{ role: 'system', content: systemContent }, ...out];

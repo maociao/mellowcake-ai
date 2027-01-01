@@ -154,7 +154,9 @@ describe('a line in a meeting', () => {
         const made = await (await speak(session.id, { speakerId: mara.id, direction: 'Mara asks how\nthey met' })).json();
         expect(made.assistantMessage.direction).toBe('Mara asks how they met');
         expect(made.userMessage).toBeNull();
-        expect(text(prompts[0])).toContain('Nobody in the scene said or heard it, and Mara does not mention it: Mara asks how they met');
+        expect(text(prompts[0])).toContain('The author of the scene has decided what happens next: Mara asks how they met');
+        // Said again under the last thing in the prompt, where the model starts writing.
+        expect(prompts[0][prompts[0].length - 1].content).toContain('(What happens next, decided by the author of the scene: Mara asks how they met. Mara\'s reply plays this out now.)');
 
         const again = await (await speak(session.id, { regenerate: made.assistantMessage.id })).json();
         expect(again.message).toMatchObject({ id: made.assistantMessage.id, content: 'Tell me, how did you meet him?', currentIndex: 1 });

@@ -53,5 +53,12 @@ describe('buildMeetingMessages', () => {
         expect(messages.map(m => m.role)).toEqual(['system', 'user', 'assistant', 'system', 'user']);
         expect(messages[3].content).toContain('be brief');
         expect(messages[0].content).not.toContain('be brief');
+        // A direction is the last thing in that block, and is repeated under the line being answered.
+        expect(messages[3].content.trimEnd().endsWith('The sentence above is not quoted.')).toBe(true);
+        expect(messages[4].content).toBe('Ines: Two.\n\n(What happens next, decided by the author of the scene: be brief. Mara\'s reply plays this out now.)');
+        // Without one, the line is as it was said.
+        const plain = buildMeetingMessages({ ...base, history: [line(1, 1, 'One.'), line(2, 2, 'Two.')] }).messages;
+        expect(plain[4].content).toBe('Ines: Two.');
+        expect(plain[3].content).not.toContain('What happens');
     });
 });
