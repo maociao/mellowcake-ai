@@ -179,48 +179,19 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
     const field = 'bg-gray-700 rounded p-2 text-white text-sm';
     const sameDays = (a: number[], b: number[]) => a.length === b.length && a.every(d => b.includes(d));
 
-    if (!loaded) return <p className="text-sm text-gray-400">{error || 'Loading...'}</p>;
+    // A one-off that has gone out (or was given up) has nothing left to do.
+    const isPast = (r: Reminder) => r.kind === 'once' && !r.nextDueAt && (r.enabled || r.recent.length > 0);
+    const current = reminders.filter(r => !isPast(r));
+    const past = reminders.filter(isPast);
 
-    return (
-        <div className="space-y-5">
-            {/* The switch: nothing is ever sent for a character that has it off. */}
-            <div className="bg-gray-700/60 rounded p-3 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                    <div className="text-sm font-medium text-gray-200">{name} can message me</div>
-                    <div className="text-xs text-gray-400">
-                        {reachOut ? `${name} writes to you when a reminder below is due, or to check in.` : `Off: ${name} never writes first, and the reminders below wait.`}
-                    </div>
-                </div>
-                <button
-                    type="button"
-                    role="switch"
-                    aria-checked={reachOut}
-                    aria-label={`${name} can message me`}
-                    disabled={busy}
-                    onClick={() => send('/api/reminders/reach-out', 'PUT', { characterId, on: !reachOut })}
-                    className={`w-11 h-6 shrink-0 rounded-full relative transition-colors ${reachOut ? 'bg-green-500' : 'bg-gray-500'}`}
-                >
-                    <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${reachOut ? 'translate-x-5' : ''}`} />
-                </button>
-            </div>
+    const deletePast = async () => {
+        if (!window.confirm(`Delete ${past.length === 1 ? 'the past reminder' : `all ${past.length} past reminders`} and their history?`)) return;
+        for (const r of past) {
+            if (!await send(`/api/reminders/${r.id}`, 'DELETE')) break;
+        }
+    };
 
-            <NotificationSetup />
-
-            {error && <p className="text-sm text-red-400" role="alert">{error}</p>}
-
-            {/* The ledger */}
-            <div>
-                <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-sm font-semibold text-gray-300">Reminders and check-ins</h3>
-                    {!draft && <button type="button" onClick={() => setDraft(newDraft())} className="px-3 py-1.5 rounded text-sm bg-blue-600 hover:bg-blue-500 text-white">Add</button>}
-                </div>
-
-                {reminders.length === 0 && !draft && (
-                    <p className="text-sm text-gray-400">Nothing yet. Add something for {name} to remind you of, such as squats every weekday morning.</p>
-                )}
-
-                <ul className="space-y-2">
-                    {reminders.map(r => (
+    const item = (r: Reminder) => (
                         <li key={r.id} className={`bg-gray-700/60 rounded p-3 ${r.enabled ? '' : 'opacity-60'}`}>
                             <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0">
@@ -263,8 +234,90 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                                 </div>
                             )}
                         </li>
-                    ))}
+    );
+
+    if (!loaded) return <p className="text-sm text-gray-400">{error || 'Loading...'}</p>;
+
+    return (
+        <div className="space-y-5">
+            {/* The switch: nothing is ever sent for a character that has it off. */}
+            <div className="bg-gray-700/60 rounded p-3 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                    <div className="text-sm font-medium text-gray-200">{name} can message me</div>
+                    <div className="text-xs text-gray-400">
+                        {reachOut ? `${name} writes to you when a reminder below is due, or to check in.` : `Off: ${name} never writes first, and the reminders below wait.`}
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    role="switch"
+                    aria-checked={reachOut}
+                    aria-label={`${name} can message me`}
+                    disabled={busy}
+                    onClick={() => send('/api/reminders/reach-out', 'PUT', { characterId, on: !reachOut })}
+                    className={`w-11 h-6 shrink-0 rounded-full relative transition-colors ${reachOut ? 'bg-green-500' : 'bg-gray-500'}`}
+                >
+                    <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${reachOut ? 'translate-x-5' : ''}`} />
+                </button>
+            </div>
+
+            <NotificationSetup />
+
+            {error && <p className="text-sm text-red-400" role="alert">{error}</p>}
+
+            {/* How far ahead one-off reminders arrive: one setting for every character. */}
+            <div className="bg-gray-700/60 rounded p-3">
+                <label htmlFor="default-lead" className="block text-sm font-medium text-gray-200">One-off reminders are sent</label>
+                <div className="mt-2">
+                    <LeadSelect id="default-lead" value={defaultLead} disabled={busy} onChange={saveDefaultLead} className={field} />
+                </div>
+                <p className="text-xs text-gray-400 mt-2">Applies to every character, for reminders added from now on; each reminder can have its own. Repeating reminders come at the time itself unless you choose otherwise.</p>
+            </div>
+
+            {/* Quiet hours are one setting for every character. */}
+            {quiet && (
+                <div className="bg-gray-700/60 rounded p-3">
+                    <label className="flex items-center gap-2 text-sm font-medium text-gray-200">
+                        <input type="checkbox" checked={quiet.enabled} onChange={e => saveQuiet({ ...quiet, enabled: e.target.checked })} className="h-4 w-4" />
+                        Quiet hours
+                    </label>
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-gray-300">
+                        <label htmlFor="quiet-start">From</label>
+                        <input id="quiet-start" type="time" disabled={!quiet.enabled} value={quiet.start} onChange={e => e.target.value && saveQuiet({ ...quiet, start: e.target.value })} className={`${field} disabled:opacity-50`} />
+                        <label htmlFor="quiet-end">to</label>
+                        <input id="quiet-end" type="time" disabled={!quiet.enabled} value={quiet.end} onChange={e => e.target.value && saveQuiet({ ...quiet, end: e.target.value })} className={`${field} disabled:opacity-50`} />
+                    </div>
+                    <p className="text-xs text-gray-400 mt-2">Applies to every character. A reminder that falls in these hours is sent once they end.</p>
+                </div>
+            )}
+
+            {/* The ledger */}
+            <div>
+                <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-sm font-semibold text-gray-300">Reminders and check-ins</h3>
+                    {!draft && <button type="button" onClick={() => setDraft(newDraft())} className="px-3 py-1.5 rounded text-sm bg-blue-600 hover:bg-blue-500 text-white">Add</button>}
+                </div>
+
+                {current.length === 0 && !draft && (
+                    <p className="text-sm text-gray-400">{past.length > 0 ? 'Nothing coming up.' : 'Nothing yet.'} Add something for {name} to remind you of, such as squats every weekday morning.</p>
+                )}
+
+                <ul className="space-y-2">
+                    {current.map(item)}
                 </ul>
+
+                {/* One-offs that have gone out are kept for their history, folded away so the list stays short. */}
+                {past.length > 0 && (
+                    <details className="mt-3">
+                        <summary className="cursor-pointer text-sm text-gray-400 hover:text-gray-200">Past one-off reminders ({past.length})</summary>
+                        <div className="mt-2 flex justify-end">
+                            <button type="button" disabled={busy} onClick={deletePast} className="px-2 py-1 rounded text-xs bg-gray-600 hover:bg-red-600 text-white">Delete all {past.length}</button>
+                        </div>
+                        <ul className="mt-2 space-y-2">
+                            {past.map(item)}
+                        </ul>
+                    </details>
+                )}
 
                 {draft && (
                     <form onSubmit={e => { e.preventDefault(); void saveDraft(); }} className="mt-3 bg-gray-700/40 border border-gray-600 rounded p-3 space-y-3">
@@ -370,32 +423,6 @@ export function ReminderLedger({ characterId, characterName, personaId, personas
                     </form>
                 )}
             </div>
-
-            {/* How far ahead one-off reminders arrive: one setting for every character. */}
-            <div className="bg-gray-700/60 rounded p-3">
-                <label htmlFor="default-lead" className="block text-sm font-medium text-gray-200">One-off reminders are sent</label>
-                <div className="mt-2">
-                    <LeadSelect id="default-lead" value={defaultLead} disabled={busy} onChange={saveDefaultLead} className={field} />
-                </div>
-                <p className="text-xs text-gray-400 mt-2">Applies to every character, for reminders added from now on; each reminder can have its own. Repeating reminders come at the time itself unless you choose otherwise.</p>
-            </div>
-
-            {/* Quiet hours are one setting for every character. */}
-            {quiet && (
-                <div className="bg-gray-700/60 rounded p-3">
-                    <label className="flex items-center gap-2 text-sm font-medium text-gray-200">
-                        <input type="checkbox" checked={quiet.enabled} onChange={e => saveQuiet({ ...quiet, enabled: e.target.checked })} className="h-4 w-4" />
-                        Quiet hours
-                    </label>
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-gray-300">
-                        <label htmlFor="quiet-start">From</label>
-                        <input id="quiet-start" type="time" disabled={!quiet.enabled} value={quiet.start} onChange={e => e.target.value && saveQuiet({ ...quiet, start: e.target.value })} className={`${field} disabled:opacity-50`} />
-                        <label htmlFor="quiet-end">to</label>
-                        <input id="quiet-end" type="time" disabled={!quiet.enabled} value={quiet.end} onChange={e => e.target.value && saveQuiet({ ...quiet, end: e.target.value })} className={`${field} disabled:opacity-50`} />
-                    </div>
-                    <p className="text-xs text-gray-400 mt-2">Applies to every character. A reminder that falls in these hours is sent once they end.</p>
-                </div>
-            )}
         </div>
     );
 }
